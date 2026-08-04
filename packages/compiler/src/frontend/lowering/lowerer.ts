@@ -6268,6 +6268,28 @@ export class Lowerer {
       } else if (!(e instanceof PoisonError)) {
         throw e;
       }
+      // A poison that recorded NOTHING would defer an empty list, and the
+      // declaration then dies SILENTLY: every reference reports only the
+      // generic "no lowering" fence, flushDeferred has nothing to say, and
+      // the sibling construction fence's promise ("see its own diagnostic")
+      // names a diagnostic that does not exist. That is how a single
+      // rejected class produced ~1,700 unexplained diagnostics with no
+      // discoverable cause. Synthesize one so the rejection is at least
+      // visible and attributable, and say plainly that the missing reason
+      // is a compiler bug rather than a property of the user's code.
+      if (sink.length === 0) {
+        const decl = symbol ? this.checker.declarationsOf(symbol)[0] : undefined;
+        const name = symbol?.name ?? "<anonymous>";
+        sink.push(
+          unsupportedDiag(
+            "SC1090",
+            decl ? locOf(decl) : { file: this.entry.fileName, start: 0, end: 0 },
+            `this declaration ('${name}') was rejected during collection without recording a reason ` +
+              `— that missing reason is a scriptc bug, not a fact about this code; please report it. ` +
+              `Every reference to '${name}' will fence generically until it is fixed`,
+          ),
+        );
+      }
       if (!symbol) {
         for (const d of sink) this.pushDiag(d);
         return null;
