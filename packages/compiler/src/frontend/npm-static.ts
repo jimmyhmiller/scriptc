@@ -57,7 +57,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { rewriteBundlerCjsExports } from "./npm-static-rewrite.js";
-import { npmPackageNameOf, registerWorkspacePackage, workspacePackageOfPath } from "./shared.js";
+import { npmPackageNameOf, npmPackageVersionedNameOf, registerWorkspacePackage, workspacePackageOfPath } from "./shared.js";
 
 let activePackages: ReadonlySet<string> = new Set();
 
@@ -100,6 +100,10 @@ export function isNpmStaticPackage(name: string | null): boolean {
  * classification (islandJsFile/userFiles) all agree the opt-in claims
  * them. */
 export function npmStaticPackageOfPath(path: string): string | null {
+  // The version-qualified spelling wins when the opt-in used it: two pnpm
+  // copies of one name (an `npm:pkg@ver` alias) are different packages.
+  const qualified = npmPackageVersionedNameOf(path.split("\\").join("/"));
+  if (qualified !== null && activePackages.has(qualified)) return qualified;
   const pkg = npmPackageNameOf(path);
   if (pkg !== null) return activePackages.has(pkg) ? pkg : null;
   const ws = workspacePackageOfPath(path.split("\\").join("/"));
@@ -155,6 +159,10 @@ function shadowTargetOf(path: string): { pkg: string; viaTypes: boolean } | null
   const parts = rest.split("/");
   const first = parts[0] ?? "";
   const dirName = first.startsWith("@") ? `${first}/${parts[1] ?? ""}` : first;
+  const qualified = npmPackageVersionedNameOf(norm);
+  if (qualified !== null && activePackages.has(qualified)) {
+    return { pkg: qualified, viaTypes: false };
+  }
   if (activePackages.has(dirName)) {
     /* An opted-in package first seen through a node_modules path may be a
      * WORKSPACE SYMLINK whose realpath escapes node_modules — and the

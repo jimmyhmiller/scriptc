@@ -208,6 +208,34 @@ export function isRelativeSpecifier(spec: string): boolean {
  * ".../node_modules/@scope/pkg/dist/x.d.ts" → "@scope/pkg". Paths with no
  * node_modules segment answer their registered workspace package (the
  * realpath'd home of a symlinked workspace install), else null. */
+/** The VERSION-QUALIFIED package name for a file inside a pnpm store, or
+ * null when the path is not in one. Two copies of one package name (a
+ * `npm:pkg@ver` alias, or two dependents pinning different versions) share
+ * the plain name and differ only here, so the version-qualified spelling
+ * names exactly one copy. Callers accept either: the plain name keeps its
+ * meaning (every copy), the qualified one narrows.
+ * Scoped packages store as `.pnpm/@scope+name@version`. */
+export function npmPackageVersionedNameOf(file: string): string | null {
+  const parts = file.split("/");
+  let store = -1;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if (parts[i] === ".pnpm") {
+      store = i;
+      break;
+    }
+  }
+  if (store < 0 || store + 1 >= parts.length) return null;
+  const dir = parts[store + 1]!;
+  const at = dir.lastIndexOf("@");
+  if (at <= 0) return null;
+  const name = dir.slice(0, at).split("+").join("/");
+  const version = dir.slice(at + 1);
+  if (name === "" || version === "") return null;
+  // Peer-suffixed store dirs ("pkg@1.0.0_peer@2.0.0") keep only the
+  // package's own version.
+  return `${name}@${version.split("_")[0]!}`;
+}
+
 export function npmPackageNameOf(file: string): string | null {
   const parts = file.split("/");
   const i = parts.lastIndexOf("node_modules");
