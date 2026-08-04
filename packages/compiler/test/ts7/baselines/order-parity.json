@@ -5476,6 +5476,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2680-union-optional-chain-multi-arm.ts": {
+   "order": [
+    "<repo>/tests/corpus/2680-union-optional-chain-multi-arm.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"

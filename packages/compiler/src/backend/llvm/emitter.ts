@@ -4463,6 +4463,20 @@ class LlEmitter {
         B.entryAllocas.push(`${slot} = alloca ${ty}`);
         const join = B.newLabel("ud.j");
         this.unionTagSwitch(u.name, def, (arm) => {
+          // A unit arm cannot arrive here: the frontend narrowed it away, or
+          // this read sits in an optional chain's body where the guard has
+          // already answered. "Cannot" still has to be ENFORCED, and
+          // identically in both backends — the C emitter routes this tag to
+          // scr_trap through its switch default. Emitting nothing would
+          // leave the block unterminated for blocks.ts to backfill with a
+          // bare `unreachable`, making a reachable-by-bug tag undefined
+          // behaviour here while it aborts loudly there.
+          if (isUnitType(arm)) {
+            this.needsBadTag = true;
+            B.line(`call void @sc_bad_tag()`);
+            B.terminate(`unreachable`);
+            return;
+          }
           if (arm.kind !== "record" && arm.kind !== "object") {
             throw new LlvmUnsupportedError(`unionDisc:${arm.kind}`, e.loc);
           }
@@ -4941,7 +4955,12 @@ class LlEmitter {
         const unitTags = def.arms.flatMap((a, i) => (isUnitType(a) ? [i] : []));
         const narrowIdx = def.arms.findIndex((a) => !isUnitType(a));
         if (unitTags.length === 0 || narrowIdx < 0) throw new Error("llvm emitter bug: optChain union arms");
-        const narrowed = def.arms[narrowIdx]!;
+        // SEVERAL data arms: the frontend types chainRecv as the receiver
+        // union itself, so the bind holds the BOX (retained, not a payload
+        // extraction) and the body reads through it. Exactly one data arm
+        // keeps the historic payload extraction.
+        const bindWholeBox = def.arms.filter((a) => !isUnitType(a)).length > 1;
+        const narrowed: IrType = bindWholeBox ? e.receiver.type : def.arms[narrowIdx]!;
         const r = this.emitExpr(e.receiver);
         const bind = B.slot();
         B.entryAllocas.push(`${bind} = alloca ${this.llType(narrowed)}`);
@@ -4956,7 +4975,7 @@ class LlEmitter {
           const lj = B.newLabel("oc.j");
           B.condBr(isUnit, lj, lb);
           B.startBlock(lb);
-          B.line(`store ${this.llType(narrowed)} ${this.unionExtract(r.name, narrowed)}, ptr ${bind}`);
+          B.line(`store ${this.llType(narrowed)} ${bindWholeBox ? this.retainValue(r.name, narrowed) : this.unionExtract(r.name, narrowed)}, ptr ${bind}`);
           this.chainSlots.set(e.id, { name: bind, type: narrowed, slot: true });
           this.frames.push([]);
           this.emitExpr(e.body);
@@ -4986,7 +5005,7 @@ class LlEmitter {
           B.line(`store ptr ${ur}, ptr ${slotD}`);
           B.br(lj);
           B.startBlock(lb);
-          B.line(`store ${this.llType(narrowed)} ${this.unionExtract(r.name, narrowed)}, ptr ${bind}`);
+          B.line(`store ${this.llType(narrowed)} ${bindWholeBox ? this.retainValue(r.name, narrowed) : this.unionExtract(r.name, narrowed)}, ptr ${bind}`);
           this.chainSlots.set(e.id, { name: bind, type: narrowed, slot: true });
           this.emitBranchInto(slotD, e.body);
           this.chainSlots.delete(e.id);
@@ -5010,7 +5029,7 @@ class LlEmitter {
         B.line(`store ptr ${this.unitInstanceRef(e.type.unionId, undefTag)}, ptr ${slot}`);
         B.br(lj);
         B.startBlock(lb);
-        B.line(`store ${this.llType(narrowed)} ${this.unionExtract(r.name, narrowed)}, ptr ${bind}`);
+        B.line(`store ${this.llType(narrowed)} ${bindWholeBox ? this.retainValue(r.name, narrowed) : this.unionExtract(r.name, narrowed)}, ptr ${bind}`);
         this.chainSlots.set(e.id, { name: bind, type: narrowed, slot: true });
         this.emitBranchInto(slot, e.body);
         this.chainSlots.delete(e.id);

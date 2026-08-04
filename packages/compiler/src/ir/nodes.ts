@@ -4051,8 +4051,8 @@ export type IrExpr =
    * release the left. */
   | { kind: "orDefault"; left: IrExpr; right: IrExpr; retag?: string; type: IrType; loc: SrcLoc }
   /** Optional chaining `a?.b` / `a?.m(...)` / `f?.()` / `a?.[i]` — the
-   * `nullish` test inverted: `receiver` is a unit-armed union with exactly
-   * ONE non-unit arm, evaluated exactly once; when its runtime tag is a
+   * `nullish` test inverted: `receiver` is a unit-armed union with one or
+   * MORE non-unit arms, evaluated exactly once; when its runtime tag is a
    * unit arm the result is the interned undefined arm of `type` (JS-exact:
    * a null receiver still yields undefined) and `body` never evaluates —
    * argument side effects included. Otherwise the narrowed receiver binds
@@ -4063,9 +4063,11 @@ export type IrExpr =
    * checker's `void | undefined` maps to void). */
   | { kind: "optChain"; id: string; receiver: IrExpr; body: IrExpr; type: IrType; loc: SrcLoc }
   /** The narrowed receiver inside an enclosing optChain's `body`, by the
-   * chain's `id` — typed as the union's single non-unit arm; each read is
-   * +1 for ref kinds (a borrowed bind temp backs it). Valid nowhere else
-   * (validated against the active-chain stack). */
+   * chain's `id` — typed as the union's single non-unit arm where there is
+   * exactly one, and as the RECEIVER's own union type where several data
+   * arms survive (the bind then holds the box and the body discriminates).
+   * Each read is +1 for ref kinds (a borrowed bind temp backs it). Valid
+   * nowhere else (validated against the active-chain stack). */
   | { kind: "chainRecv"; id: string; type: IrType; loc: SrcLoc }
   /** String method/property with UTF-16 (JS-exact) index semantics. Optional
    * arguments are OMITTED from `args` (never encoded as non-finite literals —
@@ -4698,12 +4700,14 @@ export type IrExpr =
    * this only where the checker has already narrowed the expression to that
    * arm; see docs/ir.md). Refcounted payloads come out retained (+1). */
   | { kind: "unionNarrow"; unionId: string; tag: number; value: IrExpr; type: IrType; loc: SrcLoc }
-  /** Discriminant read `r.kind` on a union receiver: every arm is a
-   * record/class possessing field `field` with the SAME primitive IR type
-   * (f64|string|bool — `type`). Backends switch on the runtime tag and read
-   * the field from the concretely-typed payload; string results come out
-   * retained (+1). Composes with existing `strEq`/`bin`/`switch` nodes for
-   * the narrowing tests themselves. */
+  /** Discriminant read `r.kind` on a union receiver: every NON-UNIT arm is
+   * a record/class possessing field `field` with the SAME primitive IR type
+   * (f64|string|bool — `type`). Unit arms cannot reach the read — tsc
+   * proved the receiver non-nullish, or the enclosing chain guard already
+   * answered — so they get no case and their tag traps. Backends switch on
+   * the runtime tag and read the field from the concretely-typed payload;
+   * string results come out retained (+1). Composes with existing
+   * `strEq`/`bin`/`switch` nodes for the narrowing tests themselves. */
   | { kind: "unionDisc"; unionId: string; field: string; value: IrExpr; type: IrType; loc: SrcLoc }
   /** Keyed read `r.f` / `r[k]` on a union receiver whose arms answer
    * DIFFERENT (but joinable) types — the unionDisc generalization for

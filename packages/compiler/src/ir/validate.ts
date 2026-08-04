@@ -1935,12 +1935,15 @@ function validateFunction(
           break;
         }
         const rest = def.arms.filter((a) => !isUnitType(a));
-        if (rest.length !== 1 || rest.length === def.arms.length) {
-          err("optChain receiver must have unit arms and exactly one non-unit arm", e.loc);
+        if (rest.length === 0 || rest.length === def.arms.length) {
+          err("optChain receiver must have unit arms and at least one non-unit arm", e.loc);
           break;
         }
         if (activeChains.has(e.id)) err(`optChain id "${e.id}" shadows an active chain`, e.loc);
-        activeChains.set(e.id, rest[0]!);
+        // ONE data arm binds that arm's payload; SEVERAL bind the union BOX
+        // itself — the guard only proves the tag is not a unit, and field
+        // reads inside the body lower to unionDisc over that same union.
+        activeChains.set(e.id, rest.length === 1 ? rest[0]! : e.receiver.type);
         checkExpr(e.body);
         activeChains.delete(e.id);
         if (e.type.kind === "void") {
@@ -3253,7 +3256,13 @@ function validateFunction(
         if (e.type.kind === "void" || e.type.kind === "undefinedT" || e.type.kind === "nullT") {
           err(`unionDisc of valueless type ${e.type.kind}`, e.loc);
         }
+        let unionDiscDataArms = 0;
         def.arms.forEach((arm, i) => {
+          // Unit arms cannot arrive at a field read: either the frontend
+          // narrowed them away, or this is an optional chain's body where
+          // the guard already answered. They get no switch case.
+          if (isUnitType(arm)) return;
+          unionDiscDataArms++;
           const fieldType =
             arm.kind === "record"
               ? records.get(arm.shapeId)?.fields.find((f) => f.name === e.field)?.type
@@ -3266,6 +3275,9 @@ function validateFunction(
             err(`unionDisc: arm ${i} field "${e.field}" is ${fieldType.kind}, not ${e.type.kind}`, e.loc);
           }
         });
+        if (unionDiscDataArms === 0) {
+          err(`unionDisc of ${e.unionId}: every arm is a unit — nothing to read`, e.loc);
+        }
         break;
       }
       case "unionKeyGet": {

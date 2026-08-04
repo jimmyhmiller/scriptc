@@ -95,11 +95,12 @@ console.log(mixedDefault("s"));
 const holder: { slot?: string } = {};
 holder.slot ??= "v";
 
-// `?.` on a multi-arm union: the guarded receiver is a sub-union.
-function chainSubUnion(x: number | string | undefined): number {
+// `?.` on a multi-arm union: the guard answers, and the body reads through
+// the receiver's own union box (several data arms survive the narrowing).
+function chainMultiArm(x: number | string | undefined): number {
   return x?.valueOf === undefined ? 0 : 1;
 }
-console.log(chainSubUnion(1));
+console.log(chainMultiArm(1));
 
 // Multi-step chains over RECORD tails compile now — the undefined-armed
 // receiver's keyed-read JOIN answers the short-circuit (corpus 1541);
