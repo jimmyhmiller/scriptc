@@ -628,12 +628,51 @@ function lowerOptionalDefaultArg(
         "'.map()' with a callback returning 'unknown'-typed values (the result array has no static element type — annotate the callback's return)",
       );
     }
-    if (method === "filter" && fnRet.kind !== "bool") L.badType(argNode, L.typeOf(argNode));
+    // JS applies ToBoolean to whatever the predicate answers, so a non-bool
+    // result is not an error — the filter loop wraps the call in the same
+    // toBool an `if` statement would apply. Kinds with no ToBoolean — void,
+    // and the island/dyn shapes whose truthiness needs the engine — keep the
+    // fence, and a union predicate needs its per-arm truthy helper.
+    if (method === "filter" && !filterPredicateOk(L, fnRet)) {
+      L.badType(argNode, L.typeOf(argNode));
+    }
+    if (method === "filter" && fnRet.kind === "union") L.requireTruthyUnion(fnRet.unionId, argNode);
     const helper = arrayHofHelper(L, method, elem, fnRet, arity, loc);
     const resultType: IrType =
       method === "map" ? arrayOf(fnRet) : method === "filter" ? arrayOf(elem) : VOID;
     return { kind: "call", callee: helper, args: [receiver, fnArg], type: resultType, loc };
   }
+
+/** The predicate result kinds `.filter()` accepts. JS applies ToBoolean to
+ * whatever the callback answers, so a bool is not required: the scalars and
+ * the reference kinds have constant or by-value answers, and a union is fine
+ * when every arm does (requireTruthyUnion's domain). void has no value at
+ * all, and dyn/jsval truthiness needs the embedded engine — both stay out. */
+function filterPredicateOk(L: Lowerer, ret: IrType): boolean {
+  if (ret.kind === "bool") return true;
+  if (ret.kind === "void" || ret.kind === "dyn" || ret.kind === "jsval" || ret.kind === "caught") return false;
+  if (ret.kind === "union") {
+    const def = L.unions.get(ret.unionId);
+    return def !== undefined && def.arms.every((a) => a.kind !== "dyn" && a.kind !== "caught");
+  }
+  return true;
+}
+
+/** The filter loop's condition: the predicate's result put through JS
+ * ToBoolean. A bool answer is already the condition; everything else takes
+ * the same `toBool` wrapper an `if` statement would apply (a union answer
+ * routes through its interned per-arm truthy helper). */
+function filterCond(call: IrExpr, fnRet: IrType, loc: SrcLoc): IrExpr {
+  if (fnRet.kind === "bool") return call;
+  // A unit-only answer is constantly falsy; the call still runs for effects.
+  if (isUnitType(fnRet)) {
+    return { kind: "logical", op: "&&", left: { kind: "toBool", operand: call, type: BOOL, loc }, right: { kind: "boolLit", value: false, type: BOOL, loc }, type: BOOL, loc };
+  }
+  // filterPredicateOk already rejected the arms with no native ToBoolean
+  // (dyn/caught), which is exactly what requireTruthyUnion checks — and it
+  // did so at the call site, where a real node exists for the diagnostic.
+  return { kind: "toBool", operand: call, type: BOOL, loc };
+}
 
 /** Interned synthetic loop function for one (method, elem, fnRet, arity)
    * combo. Named `%arr.<method>.<n>` ('%' keeps it out of the user
@@ -968,7 +1007,9 @@ function lowerOptionalDefaultArg(
           { kind: "varDecl", localId: "v.0", init: getElem, loc },
           {
             kind: "if",
-            cond: callF(ref("v.0", elem)),
+            // ToBoolean over the predicate's answer — inert when it already
+            // returned bool, the per-union helper when it returned a union.
+            cond: filterCond(callF(ref("v.0", elem)), fnRet, loc),
             then: [push(arrT, ref("v.0", elem))],
             else_: null,
             loc,
