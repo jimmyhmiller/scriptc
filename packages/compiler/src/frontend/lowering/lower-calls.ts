@@ -3987,8 +3987,8 @@ export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
         lowerObjectFromEntriesCall(L, expr, expr.expression) ??
         lowerArrayFromCall(L, expr, expr.expression) ??
         L.lowerArrayMethodCall(expr, expr.expression) ??
-        // Read-only array methods (slice/map) on TUPLE receivers — the
-        // positions snapshot into a fresh array (the for-of stance).
+        // Read-only array methods (slice/map/flatMap) on TUPLE receivers —
+        // the positions snapshot into a fresh array (the for-of stance).
         lowerTupleReadMethodCall(L, expr, expr.expression) ??
         lowerGenMethodCall(L, expr, expr.expression) ??
         L.lowerMapMethodCall(expr, expr.expression) ??

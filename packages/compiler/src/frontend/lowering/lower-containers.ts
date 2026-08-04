@@ -653,20 +653,20 @@ function lowerOptionalDefaultArg(
     return name;
   }
 
-/** READ-ONLY array methods on TUPLE receivers — `t.slice(...)` and
-   * `t.map(f)`: a tuple is a fixed-shape record, but these methods never
+/** READ-ONLY array methods on TUPLE receivers — `t.slice(...)`,
+   * `t.map(f)` and `t.flatMap(f)`: a tuple is a fixed-shape record, but these methods never
    * write, so the positions snapshot into a fresh array (the for-of-over-
    * tuples stance — pure receivers only, since the reads re-emit per
    * position) and the ordinary array machinery runs over it. The element
    * type is the one position type, or the positions' interned union with
    * each read wrapped into its arm (exactly the checker's callback
-   * parameter type). Null when this isn't a tuple slice/map — writers and
-   * the rest of the surface keep their fences. */
+   * parameter type). Null when this isn't a tuple slice/map/flatMap —
+   * writers and the rest of the surface keep their fences. */
   export function lowerTupleReadMethodCall(L: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,): IrExpr | null {
     if (L.chainBlocked(access, call)) return null;
     const name = access.name.text;
-    if (name !== "slice" && name !== "map") return null;
+    if (name !== "slice" && name !== "map" && name !== "flatMap") return null;
     if (!L.isStdlibMember(access)) return null;
     const receiverIr = L.mapTypeOf(L.typeOf(access.expression));
     if (receiverIr?.kind !== "record") return null;
@@ -686,9 +686,20 @@ function lowerOptionalDefaultArg(
     let elemT: IrType | null = null;
     {
       const arms: IrType[] = [];
+      let unionPosition = false;
       for (const f of byIndex) {
-        if (f.type.kind === "union") { elemT = null; break; }
+        if (f.type.kind === "union") { unionPosition = true; break; }
         if (!arms.some((a) => typeEquals(a, f.type))) arms.push(f.type);
+      }
+      if (!unionPosition && arms.length > 0) {
+        // intern takes a CANONICAL list (typeKey-sorted, deduplicated) and
+        // keys on it, while `arms` was collected in POSITION order. A
+        // heterogeneous tuple (`["a", 1] as const`) would therefore mint a
+        // SECOND union id for the same set the checker already interned —
+        // and unions compare by id, so the callback's parameter type and
+        // the result's element type would both stop matching. Canonicalize
+        // first; `[1, "a"]` only worked because "f64" < "string" already.
+        arms.sort((a, b) => (typeKey(a) < typeKey(b) ? -1 : 1));
         elemT = arms.length === 1 ? arms[0]! : { kind: "union", unionId: L.unions.intern(arms) };
       }
     }
@@ -719,6 +730,20 @@ function lowerOptionalDefaultArg(
         if (args[i]!.type.kind !== "f64") L.badType(call.arguments[i]!, L.typeOf(call.arguments[i]!));
       }
       return { kind: "arrIntrinsic", method: "slice", receiver: snapshot, args, type: arrayOf(snapshotElem), loc };
+    }
+    if (name === "flatMap") {
+      // The tuple path runs INSTEAD of the ordinary array dispatch, so its
+      // arity table never sees this call — and lowerArrayFlatMapCall reads
+      // only argument 0. Repeat map's fence here or `t.flatMap(f, thisArg)`
+      // would silently drop the second argument, which Node still evaluates.
+      if (call.arguments.length !== 1) {
+        L.noLowering(`.flatMap with ${call.arguments.length} arguments`, call, "the thisArg parameter has no lowering — use an arrow function");
+      }
+      // The read-only array methods never write, so the positions snapshot
+      // into a fresh array and the ordinary array machinery runs over it —
+      // slice and map already did this. Reuse lowerArrayFlatMapCall against
+      // the snapshot rather than duplicating its array-arm fence.
+      return lowerArrayFlatMapCall(L, call, access, snapshotElem, snapshot);
     }
     // map
     if (call.arguments.length !== 1) {
@@ -1251,9 +1276,12 @@ function lowerOptionalDefaultArg(
    * — fenced. */
   export function lowerArrayFlatMapCall(L: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,
-    elem: IrType,): IrExpr {
+    elem: IrType,
+    /** The tuple path passes its positional snapshot: the receiver is
+     * already a fresh array, so it must not be lowered a second time. */
+    receiverOverride?: IrExpr,): IrExpr {
     const loc = locOf(call);
-    const receiver = L.lowerExpr(access.expression);
+    const receiver = receiverOverride ?? L.lowerExpr(access.expression);
     const arrT = arrayOf(elem);
     const argNode = call.arguments[0];
     if (!argNode) L.unsupported("SC1090", call, "this call form"); // tsc-guarded

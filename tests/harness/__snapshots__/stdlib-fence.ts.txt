@@ -242,83 +242,92 @@ stdlib-fence.ts:51:1 - error SC2020: '.forEach with 2 arguments' is part of the 
   50 | const joined = nums.join();
   51 | nums.forEach((x) => console.log(x), { unused: true }); // thisArg stays fenced
      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  52 | const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
+  52 | // The TUPLE read-method path runs instead of the array dispatch, so it repeats
 
   hint: the thisArg parameter has no lowering — use an arrow function
 
-stdlib-fence.ts:53:13 - error SC2020: 'JSON.parse with a reviver' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:55:19 - error SC2020: '.flatMap with 2 arguments' is part of the standard library types but has no scriptc lowering yet
 
-  52 | const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
-  53 | const rev = JSON.parse("1", (_k, v) => v);
+  54 | const tuple = [1, 2] as const;
+  55 | const tupleFlat = tuple.flatMap((n) => [n], { unused: true });
+     |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  56 | const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
+
+  hint: the thisArg parameter has no lowering — use an arrow function
+
+stdlib-fence.ts:57:13 - error SC2020: 'JSON.parse with a reviver' is part of the standard library types but has no scriptc lowering yet
+
+  56 | const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
+  57 | const rev = JSON.parse("1", (_k, v) => v);
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  54 | // (stringify with a null replacer + LITERAL space now lowers — the pretty
+  58 | // (stringify with a null replacer + LITERAL space now lowers — the pretty
 
   hint: parse to `unknown` and validate with a checked cast ('as T') instead
 
-stdlib-fence.ts:58:18 - error SC2020: 'JSON.stringify with replacer/space parameters' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:62:18 - error SC2020: 'JSON.stringify with replacer/space parameters' is part of the standard library types but has no scriptc lowering yet
 
-  57 | const toStringify = { a: 1 };
-  58 | const replaced = JSON.stringify(toStringify, (_k, v) => v);
+  61 | const toStringify = { a: 1 };
+  62 | const replaced = JSON.stringify(toStringify, (_k, v) => v);
      |                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  59 | const width = 2;
+  63 | const width = 2;
 
   hint: the serializer is type-directed — shape the value before stringifying
 
-stdlib-fence.ts:60:16 - error SC2020: 'JSON.stringify with replacer/space parameters' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:64:16 - error SC2020: 'JSON.stringify with replacer/space parameters' is part of the standard library types but has no scriptc lowering yet
 
-  59 | const width = 2;
-  60 | const spaced = JSON.stringify(toStringify, null, width);
+  63 | const width = 2;
+  64 | const spaced = JSON.stringify(toStringify, null, width);
      |                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  61 | 
+  65 | 
 
   hint: the serializer is type-directed — shape the value before stringifying
 
-stdlib-fence.ts:66:16 - error SC2020: 'then with 2 arguments' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:70:16 - error SC2020: 'then with 2 arguments' is part of the standard library types but has no scriptc lowering yet
 
-  65 | }
-  66 | const thened = work().then((v) => v + 1, () => 0);
+  69 | }
+  70 | const thened = work().then((v) => v + 1, () => 0);
      |                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  67 | const caught = work().catch(() => 0);
+  71 | const caught = work().catch(() => 0);
 
   hint: the supported form takes exactly one fulfillment handler — chain .catch(...) for the rejection half
 
-stdlib-fence.ts:73:15 - error SC2020: 'Object.is over a dynamic operand' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:77:15 - error SC2020: 'Object.is over a dynamic operand' is part of the standard library types but has no scriptc lowering yet
 
-  72 | // unions needing narrowing.
-  73 | const dynIs = Object.is(JSON.parse("1") as unknown, 1);
+  76 | // unions needing narrowing.
+  77 | const dynIs = Object.is(JSON.parse("1") as unknown, 1);
      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  74 | function pick(a: string | number, b: number | boolean): boolean {
+  78 | function pick(a: string | number, b: number | boolean): boolean {
 
   hint: validate/narrow the value first (strict equality's rule) — SameValue only differs from === on numbers (NaN, ±0)
 
-stdlib-fence.ts:75:10 - error SC2020: 'Object.is over these union operands' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:79:10 - error SC2020: 'Object.is over these union operands' is part of the standard library types but has no scriptc lowering yet
 
-  74 | function pick(a: string | number, b: number | boolean): boolean {
-  75 |   return Object.is(a, b); // partially-overlapping unions: narrow first
+  78 | function pick(a: string | number, b: number | boolean): boolean {
+  79 |   return Object.is(a, b); // partially-overlapping unions: narrow first
      |          ^~~~~~~~~~~~~~~
-  76 | }
+  80 | }
 
   hint: union-typed comparisons need one comparable shape (narrow first: check a discriminant field, or compare with '!== undefined'/'!== null' for unit arms)
 
-stdlib-fence.ts:81:7 - error SC2001: values of type '10n' cannot be compiled yet (supported: number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
+stdlib-fence.ts:85:7 - error SC2001: values of type '10n' cannot be compiled yet (supported: number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-  80 | // declaration is a value Node builds and drops — it compiles to nothing).
-  81 | const big = 10n;
+  84 | // declaration is a value Node builds and drops — it compiles to nothing).
+  85 | const big = 10n;
      |       ^~~
-  82 | console.log(big);
+  86 | console.log(big);
 
-stdlib-fence.ts:81:13 - error SC1090: syntax 'BigIntLiteral' is not supported yet
+stdlib-fence.ts:85:13 - error SC1090: syntax 'BigIntLiteral' is not supported yet
 
-  80 | // declaration is a value Node builds and drops — it compiles to nothing).
-  81 | const big = 10n;
+  84 | // declaration is a value Node builds and drops — it compiles to nothing).
+  85 | const big = 10n;
      |             ^~~
-  82 | console.log(big);
+  86 | console.log(big);
 
-stdlib-fence.ts:82:13 - error SC2004: uses of 'big' inherit the blocker on its declaration
+stdlib-fence.ts:86:13 - error SC2004: uses of 'big' inherit the blocker on its declaration
 
-  81 | const big = 10n;
-  82 | console.log(big);
+  85 | const big = 10n;
+  86 | console.log(big);
      |             ^~~
-  83 | 
+  87 | 
 
   hint: the declaration of 'big' did not compile — fix the diagnostic reported there and these sites clear with it

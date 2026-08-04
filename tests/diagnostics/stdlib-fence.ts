@@ -49,6 +49,10 @@ const nums = [1, 2, 3];
 const found = nums.indexOf(2, 1);
 const joined = nums.join();
 nums.forEach((x) => console.log(x), { unused: true }); // thisArg stays fenced
+// The TUPLE read-method path runs instead of the array dispatch, so it repeats
+// the thisArg fence itself — slice/map/flatMap alike.
+const tuple = [1, 2] as const;
+const tupleFlat = tuple.flatMap((n) => [n], { unused: true });
 const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
 const rev = JSON.parse("1", (_k, v) => v);
 // (stringify with a null replacer + LITERAL space now lowers — the pretty
