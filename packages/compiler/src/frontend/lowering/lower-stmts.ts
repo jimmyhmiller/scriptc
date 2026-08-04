@@ -4537,7 +4537,42 @@ function isEsModuleStamp(expr: ts.Expression): boolean {
         opKind <= ts.SyntaxKind.LastCompoundAssignment
       ) {
         // Everything else is covered above; what remains is &&= and ||=.
-        L.unsupported("SC1090", expr, "logical assignment (&&=, ||=) — write the if out");
+        // For a plain VARIABLE target these are the `??=` argument one
+        // operator over: JS's assign-only-when-(falsy|truthy) is unobservable
+        // when the target is a variable, because the value written back on the
+        // short-circuit path is the same box that was read. (`??=` states this
+        // for nullish; the reasoning does not depend on WHICH test decides.)
+        // A NON-variable target keeps the fence for the same reason `??=`
+        // does: an accessor would make the always-write observable.
+        const logicalOp =
+          opKind === ts.SyntaxKind.BarBarEqualsToken
+            ? ("||" as const)
+            : opKind === ts.SyntaxKind.AmpersandAmpersandEqualsToken
+              ? ("&&" as const)
+              : null;
+        if (logicalOp !== null && ts.isIdentifier(expr.left)) {
+          const target = L.resolveWritable(expr.left);
+          if (!target) {
+            L.rejectUnresolved(expr.left, `assignment to '${expr.left.text}' (not a writable local or module global)`);
+          }
+          const loc = locOf(expr);
+          const read: IrExpr = { kind: "varRef", localId: target.id, type: target.type, loc: locOf(expr.left) };
+          // The result stays the target's own type: both operands are that
+          // type, so no re-tagging is needed (the union-widening shapes the
+          // value-position operator has to handle cannot arise here).
+          const right = L.lowerExprExpecting(expr.right, target.type);
+          // A union target needs a per-arm ToBoolean to decide the branch.
+          if (target.type.kind === "union") L.requireTruthyUnion(target.type.unionId, expr.left);
+          const value: IrExpr = { kind: "logical", op: logicalOp, left: read, right, type: target.type, loc };
+          return { kind: "assign", localId: target.id, value, loc };
+        }
+        L.unsupported(
+          "SC1090",
+          expr,
+          logicalOp !== null
+            ? "logical assignment (&&=, ||=) on non-variable targets (write it out: if (o.f) o.f = v)"
+            : "logical assignment (&&=, ||=) — write the if out",
+        );
       }
     }
     if (
