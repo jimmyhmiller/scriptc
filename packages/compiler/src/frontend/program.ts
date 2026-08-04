@@ -84,7 +84,18 @@ const FORCED_OPTIONS: ts.Ts7CompilerOptions = {
   target: ts.ScriptTarget.ESNext as number,
   module: ts.ModuleKind.ESNext as number,
   moduleResolution: ts.ModuleResolutionKind.Bundler,
-  lib: ["lib.es2025.d.ts"],
+  // esnext.disposable rides along so the ambient surface does not depend
+  // on whether the project happens to have @types/node: that package's
+  // index.d.ts carries `/// <reference lib="esnext.disposable" />`, while
+  // tsgo's lib.es2025.d.ts does not, so without this line the same program
+  // typechecks against two different global surfaces depending on an
+  // unrelated dependency. What it adds is declarations only —
+  // Disposable/AsyncDisposable, the two Symbol members, SuppressedError,
+  // and the two Stack classes — each of which meets the ordinary
+  // lib-surface fence (SC2020) if a program actually uses it. `using`
+  // declarations keep their own SC1090 fence, which this makes REACHABLE
+  // rather than a raw "Symbol.dispose is missing" type error.
+  lib: ["lib.es2025.d.ts", "lib.esnext.disposable.d.ts"],
   types: [],
   allowImportingTsExtensions: true,
   allowJs: true,

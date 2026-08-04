@@ -1,0 +1,94 @@
+esnext-disposable-fences.ts:7:7 - error SC2020: 'DisposableStack' is part of the standard library types but has no scriptc lowering yet
+
+  6 | 
+  7 | const stack = new DisposableStack();
+    |       ^~~~~
+  8 | const asyncStack = new AsyncDisposableStack();
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:7:15 - error SC2020: 'new DisposableStack' is part of the standard library types but has no scriptc lowering yet
+
+  6 | 
+  7 | const stack = new DisposableStack();
+    |               ^~~~~~~~~~~~~~~~~~~~~
+  8 | const asyncStack = new AsyncDisposableStack();
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:8:7 - error SC2020: 'AsyncDisposableStack' is part of the standard library types but has no scriptc lowering yet
+
+  7 | const stack = new DisposableStack();
+  8 | const asyncStack = new AsyncDisposableStack();
+    |       ^~~~~~~~~~
+  9 | const suppressed = new SuppressedError(new Error("a"), new Error("b"));
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:8:20 - error SC2020: 'new AsyncDisposableStack' is part of the standard library types but has no scriptc lowering yet
+
+  7 | const stack = new DisposableStack();
+  8 | const asyncStack = new AsyncDisposableStack();
+    |                    ^~~~~~~~~~~~~~~~~~~~~~~~~~
+  9 | const suppressed = new SuppressedError(new Error("a"), new Error("b"));
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:9:7 - error SC2020: 'SuppressedError' is part of the standard library types but has no scriptc lowering yet
+
+   8 | const asyncStack = new AsyncDisposableStack();
+   9 | const suppressed = new SuppressedError(new Error("a"), new Error("b"));
+     |       ^~~~~~~~~~
+  10 | const disposeKey = Symbol.dispose;
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:9:20 - error SC2020: 'new SuppressedError' is part of the standard library types but has no scriptc lowering yet
+
+   8 | const asyncStack = new AsyncDisposableStack();
+   9 | const suppressed = new SuppressedError(new Error("a"), new Error("b"));
+     |                    ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  10 | const disposeKey = Symbol.dispose;
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:10:20 - error SC2020: 'Symbol.dispose' is part of the standard library types but has no scriptc lowering yet
+
+   9 | const suppressed = new SuppressedError(new Error("a"), new Error("b"));
+  10 | const disposeKey = Symbol.dispose;
+     |                    ^~~~~~~~~~~~~~
+  11 | const asyncDisposeKey = Symbol.asyncDispose;
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:11:25 - error SC2020: 'Symbol.asyncDispose' is part of the standard library types but has no scriptc lowering yet
+
+  10 | const disposeKey = Symbol.dispose;
+  11 | const asyncDisposeKey = Symbol.asyncDispose;
+     |                         ^~~~~~~~~~~~~~~~~~~
+  12 | 
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:13:7 - error SC2020: 'Disposable' is part of the standard library types but has no scriptc lowering yet
+
+  12 | 
+  13 | const resource: Disposable = {
+     |       ^~~~~~~~
+  14 |   [Symbol.dispose]() {
+
+  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
+
+esnext-disposable-fences.ts:14:3 - error SC1090: computed property keys (compile-time-known keys fold — a pure expression whose checker type is one string or number literal: consts, enum members, quoted keys, templates of those — `{ [MARKER]: v }`; runtime string keys write through an index-signature target; symbol keys stay out) are not supported yet
+
+  13 | const resource: Disposable = {
+  14 |   [Symbol.dispose]() {
+     |   ^~~~~~~~~~~~~~~~
+  15 |     console.log("disposed");
+
+esnext-disposable-fences.ts:19:1 - error SC1090: 'using' declarations (dispose-at-scope-exit semantics) are not supported yet
+
+  18 | 
+  19 | using held = resource;
+     | ^~~~~~~~~~~~~~~~~~~~~
+  20 | 

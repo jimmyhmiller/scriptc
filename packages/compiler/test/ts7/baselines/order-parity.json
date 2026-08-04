@@ -6759,6 +6759,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/diagnostics/esnext-disposable-fences.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/esnext-disposable-fences.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/diagnostics/exceptions.ts": {
    "order": [
     "<repo>/tests/diagnostics/exceptions.ts"
