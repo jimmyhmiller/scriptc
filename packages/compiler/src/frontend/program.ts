@@ -1115,6 +1115,20 @@ function backEdgeUseOffence7(
   for (const bindingName of bindingNames) {
     const sym = checker.getSymbolAtLocation(bindingName);
     if (sym === undefined) continue;
+    // HOISTED FUNCTION BINDINGS cross a cycle safely in ANY position.
+    // A function declaration's binding is initialized when the module is
+    // INSTANTIATED — before any module body in the graph evaluates — so a
+    // read during the init window always answers the fully-formed
+    // function. Node's TDZ (let/const/class) and stale-var outcomes, the
+    // two hazards this fence models, are both unreachable for it. The
+    // generated dispatch tables real codebases build at top level
+    // (`{ [Kind.X]: visitX }` over imported visitors) are exactly this
+    // shape. Aliases are followed: `export { f as g }` re-exports the
+    // same function declaration.
+    let target = sym;
+    if (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
+    const decls = checker.declarationsOf(target);
+    if (decls.length > 0 && decls.every((d) => ts.isFunctionDeclaration(d))) continue;
     let offence: { name: string; node: ts.Node } | null = null;
     const visit = (node: ts.Node): void => {
       if (offence !== null || ts.isImportDeclaration(node)) return;
