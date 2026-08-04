@@ -1,0 +1,34 @@
+logical-assignment.ts:6:1 - error SC1090: logical assignment on a '{ value: number }' variable (write the equivalent if statement) is not supported yet
+
+  5 | let box: Box = { value: 1 };
+  6 | box ||= { value: 2 };
+    | ^~~~~~~~~~~~~~~~~~~~
+  7 | box &&= { value: 3 };
+
+logical-assignment.ts:7:1 - error SC1090: logical assignment on a '{ value: number }' variable (write the equivalent if statement) is not supported yet
+
+  6 | box ||= { value: 2 };
+  7 | box &&= { value: 3 };
+    | ^~~~~~~~~~~~~~~~~~~~
+  8 | 
+
+logical-assignment.ts:12:1 - error SC1090: logical assignment (||=) on non-variable targets (write it out: if (!o.f) o.f = v) is not supported yet
+
+  11 | const holder: { slot: string } = { slot: "a" };
+  12 | holder.slot ||= "b";
+     | ^~~~~~~~~~~~~~~~~~~
+  13 | holder.slot &&= "c";
+
+logical-assignment.ts:13:1 - error SC1090: logical assignment (&&=) on non-variable targets (write it out: if (o.f) o.f = v) is not supported yet
+
+  12 | holder.slot ||= "b";
+  13 | holder.slot &&= "c";
+     | ^~~~~~~~~~~~~~~~~~~
+  14 | 
+
+logical-assignment.ts:16:1 - error SC1090: logical assignment (||=) on non-variable targets (write it out: if (!o.f) o.f = v) is not supported yet
+
+  15 | const arr: string[] = ["a"];
+  16 | arr[0] ||= "b";
+     | ^~~~~~~~~~~~~~
+  17 | 

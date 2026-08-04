@@ -4499,7 +4499,52 @@ function isEsModuleStamp(expr: ts.Expression): boolean {
         opKind <= ts.SyntaxKind.LastCompoundAssignment
       ) {
         // Everything else is covered above; what remains is &&= and ||=.
-        L.unsupported("SC1090", expr, "logical assignment (&&=, ||=) — write the if out");
+        // For a plain VARIABLE target these are the `??=` argument one
+        // operator over: JS's assign-only-when-(falsy|truthy) is unobservable
+        // when the target is a variable, because the value written back on the
+        // short-circuit path is the same box that was read. (`??=` states this
+        // for nullish; the reasoning does not depend on WHICH test decides.)
+        // A NON-variable target keeps the fence for the same reason `??=`
+        // does: an accessor would make the always-write observable.
+        // Exactly two tokens reach here (see above), so there is no third
+        // case to spell — a `null` arm would only produce a message no
+        // program can trigger.
+        const logicalOp = opKind === ts.SyntaxKind.BarBarEqualsToken ? ("||" as const) : ("&&" as const);
+        if (ts.isIdentifier(expr.left)) {
+          const target = L.resolveWritable(expr.left);
+          if (!target) {
+            L.rejectUnresolved(expr.left, `assignment to '${expr.left.text}' (not a writable local or module global)`);
+          }
+          const loc = locOf(expr);
+          const read: IrExpr = { kind: "varRef", localId: target.id, type: target.type, loc: locOf(expr.left) };
+          if (
+            target.type.kind !== "f64" && target.type.kind !== "string" && target.type.kind !== "bool" &&
+            target.type.kind !== "jsval" && target.type.kind !== "union" && target.type.kind !== "dyn"
+          ) {
+            L.unsupported(
+              "SC1090",
+              expr,
+              `logical assignment on a '${L.fmt(target.type)}' variable (write the equivalent if statement)`,
+            );
+          }
+          // The result stays the target's own type: both operands are that
+          // type, so no re-tagging is needed (the union-widening shapes the
+          // value-position operator has to handle cannot arise here).
+          const right = L.lowerExprExpecting(expr.right, target.type);
+          // A union target needs a per-arm ToBoolean to decide the branch.
+          if (target.type.kind === "union") L.requireTruthyUnion(target.type.unionId, expr.left);
+          const value: IrExpr = { kind: "logical", op: logicalOp, left: read, right, type: target.type, loc };
+          return { kind: "assign", localId: target.id, value, loc };
+        }
+        // The rewrite has to name the operator: `&&=` assigns when the target
+        // is truthy, `||=` when it is falsy, so a shared hint would be
+        // inverted for one of them.
+        const test = logicalOp === "||" ? "!o.f" : "o.f";
+        L.unsupported(
+          "SC1090",
+          expr,
+          `logical assignment (${logicalOp}=) on non-variable targets (write it out: if (${test}) o.f = v)`,
+        );
       }
     }
     if (

@@ -5476,6 +5476,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2682-logical-assignment.ts": {
+   "order": [
+    "<repo>/tests/corpus/2682-logical-assignment.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"
@@ -7096,6 +7102,12 @@
   "<repo>/tests/diagnostics/json-shape/main.ts": {
    "order": [
     "<repo>/tests/diagnostics/json-shape/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/logical-assignment.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/logical-assignment.ts"
    ],
    "diags": []
   },
