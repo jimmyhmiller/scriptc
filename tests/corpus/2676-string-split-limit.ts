@@ -26,6 +26,23 @@ console.log(JSON.stringify("a::b::c".split("::", 2)));
 // Non-integer and negative limits go through ToIntegerOrInfinity then ToUint32.
 console.log(JSON.stringify(s.split(",", 2.9)));
 console.log(JSON.stringify(s.split(",", -0)));
+console.log(JSON.stringify(s.split(",", -1)));
+console.log(JSON.stringify(s.split(",", -4294967295)));
+console.log(JSON.stringify(s.split(",", Infinity)));
+console.log(JSON.stringify(s.split(",", -Infinity)));
+console.log(JSON.stringify(s.split(",", NaN)));
+console.log(JSON.stringify(s.split(",", undefined)));
+let limitEffects = 0;
+function undefinedLimit(): undefined {
+  limitEffects++;
+  return undefined;
+}
+console.log(JSON.stringify(s.split(",", undefinedLimit())), limitEffects);
+function maybeLimit(useLimit: boolean): number | undefined {
+  return useLimit ? 2 : undefined;
+}
+console.log(JSON.stringify(s.split(",", maybeLimit(true))));
+console.log(JSON.stringify(s.split(",", maybeLimit(false))));
 
 // Multi-byte text.
 console.log(JSON.stringify("日,本,語".split(",", 2)));

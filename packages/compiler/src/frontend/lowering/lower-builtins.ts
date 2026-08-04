@@ -12,6 +12,7 @@ import { canonicalBuiltinModule, isJsSourceFile, locOf, requireSpecOf } from "..
 import { isRelativeSpecifier } from "../shared.js";
 import { probeNodeRequireRefusal } from "../npm.js";
 import { isNpmStaticPackage } from "../npm-static.js";
+import { resolveBareModule } from "../resolve.js";
 import { invalidJsonModuleDiag, requiresDynamicImportDiag } from "../../diagnostics/diagnostic.js";
 import {
   BuiltinModuleFn,
@@ -370,7 +371,8 @@ import { BOOL, BYTES_U8, CHILD_T, CHILDSTREAM_T, DYN, F64, FSWATCHER_T, PROCSTRE
     const pkgName = spec.startsWith("@")
       ? spec.split("/").slice(0, 2).join("/")
       : spec.split("/")[0]!;
-    if (isNpmStaticPackage(pkgName)) {
+    const staticResolution = resolveBareModule(cr.baseFile.fileName, spec);
+    if (staticResolution !== null && isNpmStaticPackage(staticResolution.packageName)) {
       L.noLowering(
         `createRequire's require of the --npm-static package '${pkgName}'`,
         call,

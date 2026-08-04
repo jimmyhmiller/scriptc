@@ -52,7 +52,7 @@ import {
 } from "../diagnostics/diagnostic.js";
 import { isNodeModulesPath, nearestPkgJsonPath, projectDtsRuntimeSibling, resolveBareModule, resolveProjectImport, resolveRelativeModule, resolveTypeDirective, setProjectRealm } from "./resolve.js";
 import { probeNodeImportRefusal, probeNodeRequireRefusal } from "./npm.js";
-import { isNpmStaticPackage, npmStaticActive, npmStaticFsShadow, npmStaticPackageOfPath, reportNpmStaticOffender, setNpmStaticPackages } from "./npm-static.js";
+import { isNpmStaticPackage, npmStaticActive, npmStaticFsShadow, npmStaticPackageName, npmStaticPackageOfPath, npmStaticResolvedName, reportNpmStaticOffender, setNpmStaticPackages } from "./npm-static.js";
 import { provenanceEntryFor, provenancePaths } from "./provenance-registry.js";
 import { cjsLexerVisibleNames } from "./cjs-lexer.js";
 import {
@@ -415,8 +415,12 @@ export function loadProgram(
   // resolver discovers their import edges.
   clearWorkspacePackages();
   for (const pkg of opts?.npmStatic ?? []) {
-    const probe = resolveBareModule(entryPath, pkg);
-    if (probe?.workspaceDir !== undefined) registerWorkspacePackage(probe.packageName, probe.workspaceDir);
+    const packageName = npmStaticPackageName(pkg);
+    const probe = resolveBareModule(entryPath, packageName, "js-only");
+    const selected = probe === null ? null : npmStaticResolvedName(packageName, probe.version);
+    if (probe?.workspaceDir !== undefined && (pkg === packageName || selected === pkg)) {
+      registerWorkspacePackage(selected ?? packageName, probe.workspaceDir);
+    }
   }
   // Declaration-twin hiding is scoped to the entry's own package realm
   // (see projectDtsRuntimeSibling) — set before the host exists so the

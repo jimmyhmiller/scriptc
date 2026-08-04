@@ -108,6 +108,24 @@ describe(`npm-static pilots${sanitize ? " (sanitized)" : ""}`, () => {
     ]);
     expect(nativeRes.stdout.toString("utf8")).toBe(nodeRes.stdout.toString("utf8"));
     expect(nativeRes.exitCode).toBe(nodeRes.exitCode);
+
+  }, 120_000);
+
+  test("a version-qualified selector activates the matching installed package", async () => {
+    const entry = join(pilotRoot, "escape-cli.ts");
+    const selector = "escape-string-regexp@5.0.0";
+    const { coverage } = analyze(entry, { npmStatic: [selector] });
+    expect(coverage.npmStatic).toEqual([{ package: selector, status: "static" }]);
+    expect(coverage.preflightFailed).toBe(false);
+    expect(coverage.stats.statementsFailed).toBe(0);
+    const binary = await buildStatic(entry, [selector]);
+    const [nodeRes, nativeRes] = await Promise.all([runBinary("node", [entry]), runBinary(binary, [])]);
+    expect(nativeRes.stdout.toString("utf8")).toBe(nodeRes.stdout.toString("utf8"));
+    expect(nativeRes.exitCode).toBe(nodeRes.exitCode);
+
+    const wrong = analyze(entry, { npmStatic: ["escape-string-regexp@4.0.0"] }).coverage;
+    expect(wrong.npmStatic?.[0]?.package).toBe("escape-string-regexp@4.0.0");
+    expect(wrong.npmStatic?.[0]?.status).toBe("fallback");
   }, 120_000);
 
   // Tier 1, auto mode: the eligibility heuristics pick escape-string-regexp
@@ -139,6 +157,14 @@ describe(`npm-static pilots${sanitize ? " (sanitized)" : ""}`, () => {
     ]);
     expect(nativeRes.stdout.toString("utf8")).toBe(nodeRes.stdout.toString("utf8"));
     expect(nativeRes.exitCode).toBe(nodeRes.exitCode);
+  }, 120_000);
+
+  test("a version-qualified selector resolves from the importing file's nested realm", () => {
+    const entry = join(pilotRoot, "nested/main.ts");
+    const { coverage } = analyze(entry, { npmStatic: ["shouty@1.0.0"] });
+    expect(coverage.npmStatic).toEqual([{ package: "shouty@1.0.0", status: "static" }]);
+    expect(coverage.preflightFailed).toBe(false);
+    expect(coverage.stats.statementsFailed).toBe(0);
   }, 120_000);
 
   // Auto refuses ms: it ships no own .d.ts (the declared-claim criterion),
@@ -285,6 +311,14 @@ describe(`npm-static pilots${sanitize ? " (sanitized)" : ""}`, () => {
     ]);
     expect(nativeRes.stdout.toString("utf8")).toBe(nodeRes.stdout.toString("utf8"));
     expect(nativeRes.exitCode).toBe(nodeRes.exitCode);
+  }, 120_000);
+
+  test("a version-qualified workspace-linked package stays selected", () => {
+    const entry = join(fixturesRoot, "npm/cases/workspace-linked/main.ts");
+    const { coverage } = analyze(entry, { npmStatic: ["wslinked@1.0.0"] });
+    expect(coverage.npmStatic).toEqual([{ package: "wslinked@1.0.0", status: "static" }]);
+    expect(coverage.preflightFailed).toBe(false);
+    expect(coverage.stats.statementsFailed).toBe(0);
   }, 120_000);
 
   // The FLAGLESS classification of the same workspace link: an npm import

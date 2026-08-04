@@ -40,6 +40,7 @@ console.log(JSON.stringify("abc".replaceAll("b", "")));
 // plus both ends (replaceAll).
 console.log(JSON.stringify("abc".replace("", "-")));
 console.log(JSON.stringify("abc".replaceAll("", "-")));
+console.log(JSON.stringify("ab".replaceAll("", "[$`|$']")));
 console.log(JSON.stringify("".replace("", "-")), JSON.stringify("".replaceAll("", "-")));
 console.log(JSON.stringify("a".replaceAll("", "")));
 

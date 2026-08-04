@@ -1371,6 +1371,10 @@ export type IrStrIntrinsicMethod =
   | "length"
   | "charCodeAt"
   | "charAt"
+  /** Internal string element read for noUncheckedIndexedAccess contexts
+   * where undefined is normalized to "". Unlike charAt, fractional,
+   * negative, and non-finite numeric property keys do not truncate. */
+  | "indexCharAt"
   | "indexOf"
   | "includes"
   | "startsWith"

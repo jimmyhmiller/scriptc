@@ -561,6 +561,7 @@ ScrStr *scr_str_to_upper(const ScrStr *s);
 /* charAt(i): 1-code-unit string; out of range → empty string. Half of an
  * astral pair → U+FFFD (divergence, see above). Returns +1. */
 ScrStr *scr_str_char_at(ScrStr *s, double i);
+ScrStr *scr_str_index_char_at(ScrStr *s, double i);
 
 /* The string iterator's step (for-of over strings): the full code-POINT
  * character starting at UTF-16 index i — astral chars come back whole

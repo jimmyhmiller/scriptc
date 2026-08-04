@@ -16,7 +16,7 @@
 
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { isNpmStaticPackage, npmStaticPackageOfPath, npmStaticTransformPkgJson } from "./npm-static.js";
+import { hasNpmStaticSelector, isNpmStaticPackage, npmStaticPackageOfPath, npmStaticResolvedName, npmStaticTransformPkgJson } from "./npm-static.js";
 import { provenanceEntryFor } from "./provenance-registry.js";
 
 function isFile(path: string): boolean {
@@ -681,6 +681,15 @@ export function resolveBareModule(
   mode?: "js-only",
 ): BareResolution | null {
   const pkgName = packagePrefixOf(specifier);
+  // A version-qualified selector must first resolve the ordinary package
+  // spelling, then compare package.json's version. Feeding `pkg@version`
+  // to node_modules lookup would search for a directory with that literal
+  // name. A nonmatching installed copy follows the normal types-first path.
+  if (mode !== "js-only" && !isNpmStaticPackage(pkgName) && hasNpmStaticSelector(pkgName)) {
+    const probe = resolveBareModule(fromFile, specifier, "js-only");
+    const selected = probe === null ? null : npmStaticResolvedName(pkgName, probe.version);
+    if (probe !== null && selected !== null) return { ...probe, packageName: selected };
+  }
   const rest = specifier.slice(pkgName.length).replace(/^\//, "");
   const subpath = rest === "" ? "." : `./${rest}`;
   // An opted-in --npm-static package resolves to its RUNTIME JS: the js

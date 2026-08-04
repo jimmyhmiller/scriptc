@@ -4,7 +4,7 @@ import { constants as fsConstants } from "node:fs";
 import { createRequire } from "node:module";
 import { access, chmod, copyFile, link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { availableParallelism, homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -451,8 +451,10 @@ export function resolveCc(
   // run their compiles with cwd set to a temp build dir, so a relative path
   // would work for a plain program and mysteriously ENOENT the moment the
   // build needed regex or zlib objects. Same no-sysroots rule as bare clang.
-  if (cc.includes("/")) {
-    if (!isAbsolute(cc)) {
+  const explicitPath = hostPlatform === "win32" ? cc.includes("\\") || cc.includes("/") : cc.includes("/");
+  if (explicitPath) {
+    const absolute = hostPlatform === "win32" ? win32.isAbsolute(cc) : isAbsolute(cc);
+    if (!absolute) {
       throw new Error(`SCRIPTC_CC='${cc}' must be an absolute path (vendored builds compile from a temp cwd).`);
     }
     if (target !== "") {

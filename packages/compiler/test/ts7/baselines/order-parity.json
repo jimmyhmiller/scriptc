@@ -5506,6 +5506,74 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2677-exhaustive-never.ts": {
+   "order": [
+    "<repo>/tests/corpus/2677-exhaustive-never.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2678-tuple-flatmap.ts": {
+   "order": [
+    "<repo>/tests/corpus/2678-tuple-flatmap.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2679-nested-containers.ts": {
+   "order": [
+    "<repo>/tests/corpus/2679-nested-containers.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2680-union-optional-chain-multi-arm.ts": {
+   "order": [
+    "<repo>/tests/corpus/2680-union-optional-chain-multi-arm.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2681-arraybuffer-views.ts": {
+   "order": [
+    "<repo>/tests/corpus/2681-arraybuffer-views.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2682-logical-assignment.ts": {
+   "order": [
+    "<repo>/tests/corpus/2682-logical-assignment.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2683-filter-truthy-predicate.ts": {
+   "order": [
+    "<repo>/tests/corpus/2683-filter-truthy-predicate.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2684-push-mixed-spreads.ts": {
+   "order": [
+    "<repo>/tests/corpus/2684-push-mixed-spreads.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2685-string-index-no-unchecked/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/2685-string-index-no-unchecked/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2686-object-hasown-index-signature.ts": {
+   "order": [
+    "<repo>/tests/corpus/2686-object-hasown-index-signature.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2687-cycle-hoisted-function/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/2687-cycle-hoisted-function/b.ts",
+    "<repo>/tests/corpus/2687-cycle-hoisted-function/a.ts",
+    "<repo>/tests/corpus/2687-cycle-hoisted-function/main.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"
@@ -7126,6 +7194,12 @@
   "<repo>/tests/diagnostics/json-shape/main.ts": {
    "order": [
     "<repo>/tests/diagnostics/json-shape/main.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/logical-assignment.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/logical-assignment.ts"
    ],
    "diags": []
   },

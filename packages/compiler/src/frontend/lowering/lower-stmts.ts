@@ -4557,6 +4557,16 @@ function isEsModuleStamp(expr: ts.Expression): boolean {
           }
           const loc = locOf(expr);
           const read: IrExpr = { kind: "varRef", localId: target.id, type: target.type, loc: locOf(expr.left) };
+          if (
+            target.type.kind !== "f64" && target.type.kind !== "string" && target.type.kind !== "bool" &&
+            target.type.kind !== "jsval" && target.type.kind !== "union" && target.type.kind !== "dyn"
+          ) {
+            L.unsupported(
+              "SC1090",
+              expr,
+              `logical assignment on a '${L.fmt(target.type)}' variable (write the equivalent if statement)`,
+            );
+          }
           // The result stays the target's own type: both operands are that
           // type, so no re-tagging is needed (the union-widening shapes the
           // value-position operator has to handle cannot arise here).

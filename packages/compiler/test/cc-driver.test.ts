@@ -67,6 +67,10 @@ test("SCRIPTC_CC may name a compiler binary instead of leaving it to PATH", () =
   expect(linux.argv).toEqual(["/opt/toolchain/bin/cc"]);
   expect(linux.targetArgs).toEqual(["-D_GNU_SOURCE"]);
 
+  const windows = resolveCc({ SCRIPTC_CC: "C:\\LLVM\\bin\\clang.exe" }, "win32");
+  expect(windows.argv).toEqual(["C:\\LLVM\\bin\\clang.exe"]);
+  expect(() => resolveCc({ SCRIPTC_CC: "C:\\LLVM\\bin\\clang.exe" }, "darwin")).toThrow(/unknown SCRIPTC_CC/);
+
   // A named clang has no cross sysroots either — same refusal as bare clang.
   expect(() => resolveCc({ SCRIPTC_CC: "/usr/bin/clang", SCRIPTC_TARGET: "aarch64-linux-gnu" })).toThrow(
     /requires SCRIPTC_CC=zigcc/,
@@ -80,6 +84,7 @@ test("SCRIPTC_CC may name a compiler binary instead of leaving it to PATH", () =
 test("a relative SCRIPTC_CC path is refused, not silently cwd-dependent", () => {
   expect(() => resolveCc({ SCRIPTC_CC: "./cc" })).toThrow(/must be an absolute path/);
   expect(() => resolveCc({ SCRIPTC_CC: "build/bin/clang" })).toThrow(/must be an absolute path/);
+  expect(() => resolveCc({ SCRIPTC_CC: "build\\bin\\clang.exe" }, "win32")).toThrow(/must be an absolute path/);
 });
 test("zigcc resolves to `zig cc`; linux triples add -target and -D_GNU_SOURCE", () => {
   const native = resolveCc({ SCRIPTC_CC: "zigcc" }, "darwin");

@@ -5965,7 +5965,14 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
         if (index.type.kind === "f64" && stringish &&
             (resT?.kind === "string" || strIndexUndefinedUnobservable(expr))) {
           const recv = L.lowerExpr(expr.expression);
-          return { kind: "strIntrinsic", method: "charAt", receiver: recv, args: [index], type: STRING, loc: locOf(expr) };
+          return {
+            kind: "strIntrinsic",
+            method: resT?.kind === "string" ? "charAt" : "indexCharAt",
+            receiver: recv,
+            args: [index],
+            type: STRING,
+            loc: locOf(expr),
+          };
         }
         L.unsupported(
           "SC1090",
@@ -9052,13 +9059,6 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
     if (!shape?.indexValue || shape.tuple) return null;
     const keyIr = L.lowerExprExpecting(keyNode, STRING);
     const recv = L.lowerExprExpecting(recvNode, recvT);
-    // The helper is called as (key, record), so the EMITTED order is always
-    // key-then-record. `k in o` wants exactly that. `Object.hasOwn(o, k)`
-    // wants the opposite, and the two only differ when BOTH operands can
-    // have effects — if either is effect-free, no observation can tell the
-    // orders apart. Decline that one case rather than silently reordering
-    // the user's side effects; the caller's ordinary fences take it.
-    if (recvFirst && !pureReemittable(keyIr) && !pureReemittable(recv)) return null;
     const hkey = `haskey:${recvT.shapeId}`;
     let helper = L.widthHelpers.get(hkey);
     if (!helper) {
@@ -9136,7 +9136,25 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
         loc,
       });
     }
-    return { kind: "call", callee: helper, args: [keyIr, recv], type: BOOL, loc };
+    if (!recvFirst) return { kind: "call", callee: helper, args: [keyIr, recv], type: BOOL, loc };
+
+    // Object.hasOwn evaluates receiver before key, while the shared helper's
+    // ABI is (key, record). Snapshot both in source order: even a pure local
+    // read is not stable across the other argument's side effects.
+    const recvLocal = L.declareHiddenLocal("%hasOwnRecv", recvT);
+    const keyLocal = L.declareHiddenLocal("%hasOwnKey", STRING);
+    const recvRef: IrExpr = { kind: "varRef", localId: recvLocal.id, type: recvT, loc };
+    const keyRef: IrExpr = { kind: "varRef", localId: keyLocal.id, type: STRING, loc };
+    return {
+      kind: "seqExpr",
+      stmts: [
+        { kind: "varDecl", localId: recvLocal.id, init: recv, loc },
+        { kind: "varDecl", localId: keyLocal.id, init: keyIr, loc },
+      ],
+      result: { kind: "call", callee: helper, args: [keyRef, recvRef], type: BOOL, loc },
+      type: BOOL,
+      loc,
+    };
   }
 
 /** A regex literal `/ab+c/gi` → regexLit (interned per (pattern, flags)

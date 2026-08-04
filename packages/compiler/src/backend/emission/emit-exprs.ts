@@ -1097,6 +1097,8 @@ export function emitExpr(E: CEmitter, e: IrExpr): Temp {
           }
           case "charAt":
             return E.newTemp(e.type, `scr_str_char_at(${r.name}, ${args[0]!.name})`);
+          case "indexCharAt":
+            return E.newTemp(e.type, `scr_str_index_char_at(${r.name}, ${args[0]!.name})`);
           case "replaceStr":
             return E.newTemp(e.type, `scr_str_replace(${r.name}, ${args[0]!.name}, ${args[1]!.name})`);
           case "replaceAllStr":

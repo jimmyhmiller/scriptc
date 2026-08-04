@@ -672,6 +672,14 @@ ScrStr *scr_str_char_at(ScrStr *s, double i) {
   return scr_str_from_span(s->data + off, adv);
 }
 
+/* Numeric property access on a string, normalized to "" when the property
+ * is absent. Property indices do not apply charAt's ToIntegerOrInfinity:
+ * fractional, negative, and non-finite numbers name ordinary properties. */
+ScrStr *scr_str_index_char_at(ScrStr *s, double i) {
+  if (!isfinite(i) || i < 0 || i != trunc(i)) return scr_str_empty();
+  return scr_str_char_at(s, i);
+}
+
 /* trimStart()/trimEnd(): the one-sided halves of trim — same exact JS
  * WhiteSpace ∪ LineTerminator set, same scan loops. */
 ScrStr *scr_str_trim_start(ScrStr *s) {
@@ -759,6 +767,55 @@ static size_t scr_subst_emit(char *out, const ScrStr *rep, const ScrStr *s,
   return n;
 }
 
+/* Empty-pattern match between the two UTF-16 halves of one astral code
+ * point. The runtime represents each lone surrogate as U+FFFD, so $` is
+ * the byte prefix plus U+FFFD and $' is U+FFFD plus the byte suffix. */
+static size_t scr_subst_emit_astral_mid(char *out, const ScrStr *rep,
+                                        const ScrStr *s, size_t cp_start,
+                                        size_t cp_len) {
+  static const char repl[] = "\xEF\xBF\xBD";
+  size_t n = 0;
+  for (size_t i = 0; i < rep->len; i++) {
+    char c = rep->data[i];
+    if (c == '$' && i + 1 < rep->len) {
+      char d = rep->data[i + 1];
+      if (d == '$') {
+        if (out) out[n] = '$';
+        n++;
+        i++;
+        continue;
+      }
+      if (d == '&') {
+        i++;
+        continue;
+      }
+      if (d == '`') {
+        if (out) {
+          memcpy(out + n, s->data, cp_start);
+          memcpy(out + n + cp_start, repl, 3);
+        }
+        n += cp_start + 3;
+        i++;
+        continue;
+      }
+      if (d == '\'') {
+        size_t tail_start = cp_start + cp_len;
+        size_t tail = s->len - tail_start;
+        if (out) {
+          memcpy(out + n, repl, 3);
+          memcpy(out + n + 3, s->data + tail_start, tail);
+        }
+        n += 3 + tail;
+        i++;
+        continue;
+      }
+    }
+    if (out) out[n] = c;
+    n++;
+  }
+  return n;
+}
+
 /* The EMPTY-pattern arm, shared by replace and replaceAll: the pattern
  * matches at position 0 (replace) or between every UTF-16 unit and at both
  * ends (replaceAll). Where a per-unit boundary would split an astral char
@@ -777,15 +834,15 @@ static ScrStr *scr_str_replace_empty(ScrStr *s, ScrStr *rep, bool all) {
   }
   /* Measure: one substitution per boundary, plus each unit's own bytes
    * (astral chars contribute two U+FFFD units and an extra boundary). */
-  size_t rn = scr_subst_emit(NULL, rep, s, 0, 0);
-  size_t total = rn; /* the leading boundary */
+  size_t total = scr_subst_emit(NULL, rep, s, 0, 0); /* leading boundary */
   for (size_t i = 0; i < s->len;) {
     size_t adv;
     uint32_t cp = scr_utf8_decode(s->data + i, &adv);
     if (cp >= 0x10000) {
-      total += 3 + rn + 3 + rn; /* FFFD, boundary, FFFD, boundary */
+      total += 3 + scr_subst_emit_astral_mid(NULL, rep, s, i, adv);
+      total += 3 + scr_subst_emit(NULL, rep, s, i + adv, 0);
     } else {
-      total += adv + rn;
+      total += adv + scr_subst_emit(NULL, rep, s, i + adv, 0);
     }
     i += adv;
   }
@@ -797,14 +854,14 @@ static ScrStr *scr_str_replace_empty(ScrStr *s, ScrStr *rep, bool all) {
     if (cp >= 0x10000) {
       memcpy(out->data + o, "\xEF\xBF\xBD", 3);
       o += 3;
-      o += scr_subst_emit(out->data + o, rep, s, 0, 0);
+      o += scr_subst_emit_astral_mid(out->data + o, rep, s, i, adv);
       memcpy(out->data + o, "\xEF\xBF\xBD", 3);
       o += 3;
-      o += scr_subst_emit(out->data + o, rep, s, 0, 0);
+      o += scr_subst_emit(out->data + o, rep, s, i + adv, 0);
     } else {
       memcpy(out->data + o, s->data + i, adv);
       o += adv;
-      o += scr_subst_emit(out->data + o, rep, s, 0, 0);
+      o += scr_subst_emit(out->data + o, rep, s, i + adv, 0);
     }
     i += adv;
   }
@@ -869,15 +926,12 @@ ScrStr *scr_str_replace_all(ScrStr *s, ScrStr *pat, ScrStr *rep) {
  * omitted limit rides SIZE_MAX from the no-limit entry point below. The
  * pieces themselves are exactly scr_str_split's. */
 ScrArr *scr_str_split_n(ScrStr *s, ScrStr *sep, double limit) {
-  double lim = scr_to_integer_or_infinity(limit);
   /* ToUint32: modulo 2^32 with the spec's truncate-then-wrap. */
-  size_t cap;
-  if (!(lim > 0)) {
-    cap = 0;
-  } else if (lim >= 4294967296.0) {
-    cap = (size_t)fmod(lim, 4294967296.0);
-  } else {
-    cap = (size_t)lim;
+  size_t cap = 0;
+  if (isfinite(limit) && limit != 0) {
+    double wrapped = fmod(trunc(limit), 4294967296.0);
+    if (wrapped < 0) wrapped += 4294967296.0;
+    cap = (size_t)wrapped;
   }
   if (cap == 0) return scr_arr_new(SCR_ELEM_STR, 0);
   ScrArr *all = scr_str_split(s, sep);

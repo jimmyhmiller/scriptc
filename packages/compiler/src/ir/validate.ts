@@ -33,6 +33,7 @@ export const STR_INTRINSIC_SIGS: Record<
   charCodeAt: { argTypes: [F64], minArgs: 1, result: F64 },
   codePointAt: { argTypes: [F64], minArgs: 1, result: F64 }, // union-checked below
   charAt: { argTypes: [F64], minArgs: 1, result: STRING },
+  indexCharAt: { argTypes: [F64], minArgs: 1, result: STRING },
   indexOf: { argTypes: [STRING, F64], minArgs: 1, result: F64 },
   includes: { argTypes: [STRING, F64], minArgs: 1, result: BOOL },
   startsWith: { argTypes: [STRING], minArgs: 1, result: BOOL },

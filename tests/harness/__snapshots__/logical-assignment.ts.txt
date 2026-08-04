@@ -1,0 +1,13 @@
+logical-assignment.ts:6:1 - error SC1090: logical assignment on a '{ value: number }' variable (write the equivalent if statement) is not supported yet
+
+  5 | let box: Box = { value: 1 };
+  6 | box ||= { value: 2 };
+    | ^~~~~~~~~~~~~~~~~~~~
+  7 | box &&= { value: 3 };
+
+logical-assignment.ts:7:1 - error SC1090: logical assignment on a '{ value: number }' variable (write the equivalent if statement) is not supported yet
+
+  6 | box ||= { value: 2 };
+  7 | box &&= { value: 3 };
+    | ^~~~~~~~~~~~~~~~~~~~
+  8 | 
