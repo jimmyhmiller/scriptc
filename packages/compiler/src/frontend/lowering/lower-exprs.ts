@@ -5609,6 +5609,52 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
     ts.forEachChild(node, (child) => rejectThisInObjectAccessor(L, child));
   }
 
+/** True when a string element read typed `string | undefined` (the
+   * noUncheckedIndexedAccess shape) can lower without any observable
+   * difference from JS. The lowered read answers "" where JS answers
+   * `undefined`, so exactly two parent shapes qualify — anything else
+   * (notably storing the read in a binding that is later compared with
+   * undefined) keeps the fence:
+   *   (a) `s[i] === "x"` / `!==` / `==` / `!=` against a NONEMPTY string
+   *       literal — JS-exact even out of range (`undefined === "x"` is
+   *       false, and so is `"" === "x"`). An EMPTY literal is rejected:
+   *       `s[i] === ""` is false in JS but true through the lowered read.
+   *   (b) `s[i] ?? ""` with the read on the LEFT — JS-exact, since the
+   *       lowered read already answers "" out of range.
+   *
+   * `s[i]!` is NOT admitted, though the assertion is tempting: the whole
+   * point of the union is that the value may be undefined, and a LYING `!`
+   * is observable — `s[10]! === ""` is false in JS and would be true here,
+   * and `` `${s[10]!}` `` would print "" instead of "undefined". This
+   * file's `!` policy (see maybeNarrow) is that a lying assertion over a
+   * union throws a catchable TypeError; admitting the shape here would
+   * destroy the union at the element read and silently substitute "",
+   * which is neither the policy nor JS. */
+  function strIndexUndefinedUnobservable(expr: ts.ElementAccessExpression): boolean {
+    let node: ts.Node = expr;
+    let parent: ts.Node | undefined = expr.parent;
+    while (parent !== undefined && ts.isParenthesizedExpression(parent)) {
+      node = parent;
+      parent = parent.parent;
+    }
+    if (parent === undefined) return false;
+    if (!ts.isBinaryExpression(parent)) return false;
+    const op = parent.operatorToken.kind;
+    if (
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken
+    ) {
+      const other: ts.Expression | null =
+        parent.left === node ? parent.right : parent.right === node ? parent.left : null;
+      if (other === null) return false;
+      return ts.isStringLiteral(other) && other.text.length > 0;
+    }
+    if (op === ts.SyntaxKind.QuestionQuestionToken) {
+      return parent.left === node && ts.isStringLiteral(parent.right) && parent.right.text.length === 0;
+    }
+    return false;
+  }
+
 /** `a[i]` reads. Only f64 indices into array receivers are modeled; JS
    * string-key element access (`a["length"]`) and string indexing (`s[0]`
    * typechecks against the lib's index signature; use .charAt) stay out. */
@@ -5890,12 +5936,32 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
         // out-of-range or fractional index where JS reads `undefined` —
         // SEMANTICS.md documents the divergence; in-range integer reads
         // (the loop pattern) are JS-exact. Under noUncheckedIndexedAccess
-        // the read types `string | undefined`, which charAt cannot honor —
-        // fenced.
+        // the read types `string | undefined`, which charAt cannot honor in
+        // general — a stored `const c = s[i]` really can be observed as
+        // undefined, and unlike an array element read there is no trap to
+        // make the difference loud (charAt answers ""), so lowering it to a
+        // bare string would silently falsify the very check nUIA exists to
+        // make meaningful. The read is admitted only where the `undefined`
+        // is UNOBSERVABLE — the two parent shapes
+        // strIndexUndefinedUnobservable names (comparison against a
+        // nonempty string literal, and `?? ""` with the read on the left)
+        // — and stays fenced otherwise. `s[i]!` is NOT one of them; see
+        // that helper's comment for why a lying assertion is observable.
         const index = L.lowerExpr(expr.argumentExpression);
-        if (index.type.kind === "f64" && L.mapTypeOf(L.typeOf(expr))?.kind === "string") {
+        const resT = L.mapTypeOf(L.typeOf(expr));
+        const stringish =
+          resT?.kind === "string" || (resT !== null && resT !== undefined && nullableStringType(L, resT));
+        if (index.type.kind === "f64" && stringish &&
+            (resT?.kind === "string" || strIndexUndefinedUnobservable(expr))) {
           const recv = L.lowerExpr(expr.expression);
-          return { kind: "strIntrinsic", method: "charAt", receiver: recv, args: [index], type: STRING, loc: locOf(expr) };
+          return {
+            kind: "strIntrinsic",
+            method: resT?.kind === "string" ? "charAt" : "indexCharAt",
+            receiver: recv,
+            args: [index],
+            type: STRING,
+            loc: locOf(expr),
+          };
         }
         L.unsupported(
           "SC1090",

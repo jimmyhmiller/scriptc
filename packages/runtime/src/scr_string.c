@@ -646,6 +646,14 @@ ScrStr *scr_str_char_at(ScrStr *s, double i) {
   return scr_str_from_span(s->data + off, adv);
 }
 
+/* Numeric property access on a string, normalized to "" when the property
+ * is absent. Property indices do not apply charAt's ToIntegerOrInfinity:
+ * fractional, negative, and non-finite numbers name ordinary properties. */
+ScrStr *scr_str_index_char_at(ScrStr *s, double i) {
+  if (!isfinite(i) || i < 0 || i != trunc(i)) return scr_str_empty();
+  return scr_str_char_at(s, i);
+}
+
 /* trimStart()/trimEnd(): the one-sided halves of trim — same exact JS
  * WhiteSpace ∪ LineTerminator set, same scan loops. */
 ScrStr *scr_str_trim_start(ScrStr *s) {

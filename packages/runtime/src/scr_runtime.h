@@ -559,6 +559,12 @@ ScrStr *scr_str_to_upper(const ScrStr *s);
  * astral pair → U+FFFD (divergence, see above). Returns +1. */
 ScrStr *scr_str_char_at(ScrStr *s, double i);
 
+/* s[i]: numeric PROPERTY access, normalized to "" where the property is
+ * absent. Unlike charAt it does NOT apply ToIntegerOrInfinity — fractional,
+ * negative and non-finite numbers name ordinary (missing) properties rather
+ * than truncating to an index. Returns +1. */
+ScrStr *scr_str_index_char_at(ScrStr *s, double i);
+
 /* The string iterator's step (for-of over strings): the full code-POINT
  * character starting at UTF-16 index i — astral chars come back whole
  * (two units); the consuming loop advances by the result's length.
