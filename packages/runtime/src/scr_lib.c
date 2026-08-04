@@ -3484,6 +3484,103 @@ ScrStr *scr_num_to_exponential(double x) {
  * negative fractions rounding to zero, and ToString fallback at
  * |x| ≥ 1e21 (NaN and ±Infinity ride that arm's texts via ToString too,
  * matching the spec's early answers). */
+/* The IEEE exponent in V8's Double::Exponent() convention: the power of
+ * two the 53-bit significand scales by. Used to spot integers whose low
+ * digits are no longer representable. */
+static int scr_dbl_exponent(double v) {
+  uint64_t bits;
+  memcpy(&bits, &v, sizeof bits);
+  int biased = (int)((bits >> 52) & 0x7ffu);
+  if (biased == 0) return -1074;
+  return biased - 1023 - 52;
+}
+
+/* ── Number.prototype.toString(radix) ──────────────────────────────────
+ * ECMA-262 Number::toString for radix 2..36; radix 10 (and every
+ * non-finite / zero value) rides the ordinary f64 formatter, which is
+ * already the spec's answer there. The shape is V8's DoubleToRadixCString:
+ * the fraction by repeated multiplication with a half-ULP `delta` deciding
+ * both when to stop emitting and when to round up, then the integer part
+ * by repeated division, least-significant digit first. The differential
+ * corpus pins the result against Node's own digits. */
+ScrStr *scr_num_to_string_radix(double x, double radix) {
+  double r = isnan(radix) ? 0 : trunc(radix);
+  if (!(r >= 2 && r <= 36)) {
+    static const char msg[] = "toString() radix argument must be between 2 and 36";
+    scr_throw_error_msg(SCR_ERR_RANGE, msg, sizeof msg - 1);
+    return NULL;
+  }
+  int R = (int)r;
+  if (R == 10 || !isfinite(x) || x == 0) return scr_f64_to_scrstr(x);
+
+  static const char digits36[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+  bool neg = x < 0;
+  double value = neg ? -x : x;
+
+  /* 2^-1074 in base 2 needs ~1080 fraction digits, and the integer part of
+   * a finite double needs at most 1080 more; the split cursor starts in the
+   * middle so both halves grow outward without moving anything. */
+  char buffer[2200];
+  const int kSplit = 1100;
+  int integer_cursor = kSplit;
+  int fraction_cursor = kSplit;
+
+  double integer = floor(value);
+  double fraction = value - integer;
+  double delta = 0.5 * (nextafter(value, INFINITY) - value);
+  double tiny = nextafter(0.0, INFINITY);
+  if (delta < tiny) delta = tiny;
+
+  if (fraction >= delta) {
+    buffer[fraction_cursor++] = '.';
+    for (;;) {
+      fraction *= R;
+      delta *= R;
+      int digit = (int)fraction;
+      buffer[fraction_cursor++] = digits36[digit];
+      fraction -= digit;
+      /* Round half to even, but only when the remaining interval cannot
+       * still contain a representable value below the midpoint. */
+      if (fraction > 0.5 || (fraction == 0.5 && (digit & 1))) {
+        if (fraction + delta > 1) {
+          /* Carry backwards through the emitted fraction digits; running
+           * off the front carries into the integer part. */
+          for (;;) {
+            fraction_cursor--;
+            if (fraction_cursor == kSplit) {
+              integer += 1;
+              break;
+            }
+            char c = buffer[fraction_cursor];
+            int d = (c >= '0' && c <= '9') ? c - '0' : c - 'a' + 10;
+            if (d + 1 < R) {
+              buffer[fraction_cursor++] = digits36[d + 1];
+              break;
+            }
+          }
+          break;
+        }
+      }
+      if (fraction < delta) break;
+    }
+  }
+
+  /* Integers past 2^53 have no exact remainder left to read: shift them
+   * down a digit at a time, emitting the zeros those positions must hold. */
+  while (scr_dbl_exponent(integer / R) > 0) {
+    integer /= R;
+    buffer[--integer_cursor] = '0';
+  }
+  do {
+    double remainder = fmod(integer, R);
+    buffer[--integer_cursor] = digits36[(int)remainder];
+    integer = (integer - remainder) / R;
+  } while (integer > 0);
+
+  if (neg) buffer[--integer_cursor] = '-';
+  return scr_str_new(buffer + integer_cursor, (size_t)(fraction_cursor - integer_cursor));
+}
+
 ScrStr *scr_num_to_fixed0(double x) {
   if (isnan(x)) return scr_str_new("NaN", 3);
   if (fabs(x) >= 1e21) return scr_f64_to_scrstr(x);

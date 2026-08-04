@@ -1896,6 +1896,11 @@ export type IrLibFn =
   | "num.toExponential"
   | "num.toFixed0"
   | "num.toFixed"
+  /** Number.prototype.toString(radix) for an explicit radix: radix 10
+   * (and non-finite/zero values) answer the plain f64 formatting; 2..36
+   * render through the spec's digit walk. THROWS RangeError outside
+   * 2..36. Result +1. */
+  | "num.toStringRadix"
   /** Object.is over two numbers — the spec's SameValue on doubles: NaN
    * equals NaN, +0 differs from -0, everything else is `===`. Plain bool
    * result; never throws. (Union-armed operands take unionEq's sameValue
@@ -6547,6 +6552,7 @@ export const MAY_THROW_LIB_FNS: ReadonlySet<IrLibFn> = new Set([
   "fetch.streamNew",
   "fetch.streamFrom",
   "num.toFixed",
+  "num.toStringRadix",
   "insp.jsonDyn",
   // diagnostics_channel: publish runs subscribers synchronously (a throw
   // propagates — the documented divergence from triggerUncaughtException);
