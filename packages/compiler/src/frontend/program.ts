@@ -1712,7 +1712,13 @@ function preflight7(load: LoadResult): {
           diags.push(externalHostModuleDiag7(fromSpec, stmt));
           continue;
         }
-        if (!isRelativeSpecifier(fromSpec)) {
+        // "#" specifiers are the imports-field family — PACKAGE-INTERNAL
+        // subpaths, not package specifiers (the import branch already
+        // routes them past resolveNpmImport7 for the same reason). They
+        // resolve through the program exactly like a relative specifier,
+        // so re-exports through them are ordinary module edges: fall
+        // through instead of meeting the package/builtin fence below.
+        if (!isRelativeSpecifier(fromSpec) && !fromSpec.startsWith("#")) {
           // NAMED re-exports from a SUPPORTED builtin pass (`export { ok }
           // from "node:assert"` — a universal re-export facade facade): the
           // statement binds nothing locally and evaluates nothing (builtins
