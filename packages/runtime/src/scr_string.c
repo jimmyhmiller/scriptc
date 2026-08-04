@@ -678,6 +678,239 @@ ScrStr *scr_str_trim_end(ScrStr *s) {
 static const struct { size_t rc; size_t len; size_t cap; char data[4]; }
     scr_lit_fffd = {SIZE_MAX, 3, 3, "\xEF\xBF\xBD"};
 
+/* Checked accumulation for the replacement measurement passes. `$\`` and
+ * `$'` copy the receiver's prefix/suffix once PER MATCH, so the measured
+ * output grows as the product of the receiver's length and the match count
+ * — a size_t `total` can wrap where a plain concatenation never could. A
+ * wrapped total would allocate small and then memcpy the full amount, so
+ * every measurement add goes through here and an unrepresentable length
+ * traps on the runtime's ordinary OOM path instead. The bound leaves room
+ * for the header and the NUL scr_str_alloc appends, which is exactly what
+ * the allocation would need. */
+#define SCR_STR_MAX_LEN (SIZE_MAX - sizeof(ScrStr) - 1)
+static size_t scr_str_add(size_t a, size_t b) {
+  if (b > SCR_STR_MAX_LEN || a > SCR_STR_MAX_LEN - b) scr_oom();
+  return a + b;
+}
+
+/* GetSubstitution (ECMA-262 22.1.3.19.1) for a STRING pattern: writes the
+ * replacement template with the spec's escapes resolved — $$ a literal $,
+ * $& the matched text, $` the portion before it, $' the portion after. A
+ * string pattern captures nothing, so $1..$99 stay literal, exactly Node.
+ * `out == NULL` measures instead of writing; both passes walk identically
+ * so the measured length is the written length. */
+static size_t scr_subst_emit(char *out, const ScrStr *rep, const ScrStr *s,
+                             size_t mstart, size_t mlen) {
+  size_t n = 0;
+  for (size_t i = 0; i < rep->len; i++) {
+    char c = rep->data[i];
+    if (c == '$' && i + 1 < rep->len) {
+      char d = rep->data[i + 1];
+      if (d == '$') {
+        if (out) out[n] = '$';
+        n = scr_str_add(n, 1);
+        i++;
+        continue;
+      }
+      if (d == '&') {
+        if (out) memcpy(out + n, s->data + mstart, mlen);
+        n = scr_str_add(n, mlen);
+        i++;
+        continue;
+      }
+      if (d == '`') {
+        if (out) memcpy(out + n, s->data, mstart);
+        n = scr_str_add(n, mstart);
+        i++;
+        continue;
+      }
+      if (d == '\'') {
+        size_t tail = s->len - mstart - mlen;
+        if (out) memcpy(out + n, s->data + mstart + mlen, tail);
+        n = scr_str_add(n, tail);
+        i++;
+        continue;
+      }
+    }
+    if (out) out[n] = c;
+    n = scr_str_add(n, 1);
+  }
+  return n;
+}
+
+/* Empty-pattern match between the two UTF-16 halves of one astral code
+ * point. The runtime represents each lone surrogate as U+FFFD, so $` is
+ * the byte prefix plus U+FFFD and $' is U+FFFD plus the byte suffix. A
+ * ZERO return means the substitution inserts nothing at that boundary
+ * (the empty replacement, or one made only of `$&` — the empty match),
+ * which is the case where the halves stay adjacent and the caller must
+ * keep the code point whole. */
+static size_t scr_subst_emit_astral_mid(char *out, const ScrStr *rep,
+                                        const ScrStr *s, size_t cp_start,
+                                        size_t cp_len) {
+  static const char repl[] = "\xEF\xBF\xBD";
+  size_t n = 0;
+  for (size_t i = 0; i < rep->len; i++) {
+    char c = rep->data[i];
+    if (c == '$' && i + 1 < rep->len) {
+      char d = rep->data[i + 1];
+      if (d == '$') {
+        if (out) out[n] = '$';
+        n = scr_str_add(n, 1);
+        i++;
+        continue;
+      }
+      if (d == '&') {
+        i++;
+        continue;
+      }
+      if (d == '`') {
+        if (out) {
+          memcpy(out + n, s->data, cp_start);
+          memcpy(out + n + cp_start, repl, 3);
+        }
+        n = scr_str_add(n, scr_str_add(cp_start, 3));
+        i++;
+        continue;
+      }
+      if (d == '\'') {
+        size_t tail_start = cp_start + cp_len;
+        size_t tail = s->len - tail_start;
+        if (out) {
+          memcpy(out + n, repl, 3);
+          memcpy(out + n + 3, s->data + tail_start, tail);
+        }
+        n = scr_str_add(n, scr_str_add(3, tail));
+        i++;
+        continue;
+      }
+    }
+    if (out) out[n] = c;
+    n = scr_str_add(n, 1);
+  }
+  return n;
+}
+
+/* The EMPTY-pattern arm, shared by replace and replaceAll: the pattern
+ * matches at position 0 (replace) or between every UTF-16 unit and at both
+ * ends (replaceAll). Where a per-unit boundary would SEPARATE the halves of
+ * an astral char JS yields the two lone surrogate halves; each half is
+ * U+FFFD here — divergence 2, the same substitution split("") makes. A
+ * boundary that inserts nothing separates nothing: JS re-forms the code
+ * point ("\u{1F600}".replaceAll("", "") is "\u{1F600}"), so that case
+ * copies the original bytes and no U+FFFD is minted. */
+static ScrStr *scr_str_replace_empty(ScrStr *s, ScrStr *rep, bool all) {
+  if (!all) {
+    size_t rn = scr_subst_emit(NULL, rep, s, 0, 0);
+    size_t rtotal = scr_str_add(rn, s->len);
+    ScrStr *out = scr_str_alloc(rtotal, rtotal);
+    size_t o = scr_subst_emit(out->data, rep, s, 0, 0);
+    memcpy(out->data + o, s->data, s->len);
+    o += s->len;
+    out->len = o;
+    out->data[o] = '\0';
+    return out;
+  }
+  /* Measure: one substitution per boundary, plus each unit's own bytes (a
+   * SEPARATED astral char contributes two U+FFFD units and an extra
+   * boundary; an unseparated one contributes its own bytes). */
+  size_t total = scr_subst_emit(NULL, rep, s, 0, 0); /* leading boundary */
+  for (size_t i = 0; i < s->len;) {
+    size_t adv;
+    uint32_t cp = scr_utf8_decode(s->data + i, &adv);
+    if (cp >= 0x10000) {
+      size_t mid = scr_subst_emit_astral_mid(NULL, rep, s, i, adv);
+      total = scr_str_add(total, mid == 0 ? adv : scr_str_add(mid, 6));
+      total = scr_str_add(total, scr_subst_emit(NULL, rep, s, i + adv, 0));
+    } else {
+      total = scr_str_add(total, adv);
+      total = scr_str_add(total, scr_subst_emit(NULL, rep, s, i + adv, 0));
+    }
+    i += adv;
+  }
+  ScrStr *out = scr_str_alloc(total, total);
+  size_t o = scr_subst_emit(out->data, rep, s, 0, 0);
+  for (size_t i = 0; i < s->len;) {
+    size_t adv;
+    uint32_t cp = scr_utf8_decode(s->data + i, &adv);
+    if (cp >= 0x10000) {
+      /* Mirrors the measurement's test exactly, so the two passes stay in
+       * lockstep: nothing inserted between the halves keeps the char. */
+      if (scr_subst_emit_astral_mid(NULL, rep, s, i, adv) == 0) {
+        memcpy(out->data + o, s->data + i, adv);
+        o += adv;
+      } else {
+        memcpy(out->data + o, "\xEF\xBF\xBD", 3);
+        o += 3;
+        o += scr_subst_emit_astral_mid(out->data + o, rep, s, i, adv);
+        memcpy(out->data + o, "\xEF\xBF\xBD", 3);
+        o += 3;
+      }
+      o += scr_subst_emit(out->data + o, rep, s, i + adv, 0);
+    } else {
+      memcpy(out->data + o, s->data + i, adv);
+      o += adv;
+      o += scr_subst_emit(out->data + o, rep, s, i + adv, 0);
+    }
+    i += adv;
+  }
+  out->len = o;
+  out->data[o] = '\0';
+  return out;
+}
+
+/* replace(searchString, replaceValue) / replaceAll(...) with STRING
+ * arguments (ECMA-262 22.1.3.19/20): replace rewrites the FIRST byte-level
+ * occurrence, replaceAll every non-overlapping one, left to right.
+ * Well-formed UTF-8 is self-synchronizing, so byte matches are exactly
+ * code-unit matches. No match returns the receiver unchanged. Borrows all
+ * three; returns +1. */
+static ScrStr *scr_str_replace_impl(ScrStr *s, ScrStr *pat, ScrStr *rep, bool all) {
+  if (pat->len == 0) return scr_str_replace_empty(s, rep, all);
+
+  /* Pass 1: locate the matches and total the output length. */
+  size_t total = 0;
+  size_t start = 0;
+  size_t matches = 0;
+  for (;;) {
+    const char *found = scr_byte_find(s->data + start, s->len - start, pat->data, pat->len);
+    if (!found) break;
+    size_t at = (size_t)(found - s->data);
+    total = scr_str_add(total, at - start);
+    total = scr_str_add(total, scr_subst_emit(NULL, rep, s, at, pat->len));
+    start = at + pat->len;
+    matches++;
+    if (!all) break;
+  }
+  if (matches == 0) return scr_str_retain(s);
+  total = scr_str_add(total, s->len - start);
+
+  ScrStr *out = scr_str_alloc(total, total);
+  size_t o = 0;
+  start = 0;
+  for (size_t k = 0; k < matches; k++) {
+    const char *found = scr_byte_find(s->data + start, s->len - start, pat->data, pat->len);
+    size_t at = (size_t)(found - s->data);
+    memcpy(out->data + o, s->data + start, at - start);
+    o += at - start;
+    o += scr_subst_emit(out->data + o, rep, s, at, pat->len);
+    start = at + pat->len;
+  }
+  memcpy(out->data + o, s->data + start, s->len - start);
+  o += s->len - start;
+  out->len = o;
+  out->data[o] = '\0';
+  return out;
+}
+
+ScrStr *scr_str_replace(ScrStr *s, ScrStr *pat, ScrStr *rep) {
+  return scr_str_replace_impl(s, pat, rep, false);
+}
+
+ScrStr *scr_str_replace_all(ScrStr *s, ScrStr *pat, ScrStr *rep) {
+  return scr_str_replace_impl(s, pat, rep, true);
+}
+
 /* split(separator) with a STRING separator, no limit (ECMA-262 22.1.3.23):
  * an empty separator splits into single UTF-16 code units ("".split("") is
  * [] — no probe matches nothing); a non-empty separator splits on every

@@ -3286,15 +3286,15 @@
       "id": "stdlib.string.replace",
       "kind": "stdlib",
       "name": "string.prototype.replace",
-      "status": "dynamic-only",
-      "code": "SC2012"
+      "status": "static",
+      "note": "the lowered call form takes exactly 2 arguments; the replacer-function overload runs only in the embedded dynamic engine (SC2012 without --dynamic), while the regex-pattern overload lowers statically"
     },
     {
       "id": "stdlib.string.replaceAll",
       "kind": "stdlib",
       "name": "string.prototype.replaceAll",
-      "status": "dynamic-only",
-      "code": "SC2012"
+      "status": "static",
+      "note": "the lowered call form takes exactly 2 arguments; the replacer-function overload runs only in the embedded dynamic engine (SC2012 without --dynamic), while the regex-pattern overload lowers statically"
     },
     {
       "id": "stdlib.string.slice",

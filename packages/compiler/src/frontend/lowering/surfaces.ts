@@ -345,6 +345,11 @@ export const STR_METHODS: Record<
 > = {
   charCodeAt: { method: "charCodeAt", result: F64, minArgs: 1, maxArgs: 1 },
   charAt: { method: "charAt", result: STRING, minArgs: 1, maxArgs: 1 },
+  // The STRING-pattern replace/replaceAll (regex patterns lowered earlier
+  // as regexIntrinsic). replace rewrites the FIRST occurrence, replaceAll
+  // every one; the replacement honors GetSubstitution's escapes.
+  replace: { method: "replaceStr", result: STRING, minArgs: 2, maxArgs: 2 },
+  replaceAll: { method: "replaceAllStr", result: STRING, minArgs: 2, maxArgs: 2 },
   indexOf: { method: "indexOf", result: F64, minArgs: 1, maxArgs: 2 },
   // includes with a position argument is indexOf's clamp exactly (the
   // spec routes both through StringIndexOf) — the emitter composes
@@ -452,7 +457,11 @@ export const ISLAND_SURFACE = {
   } as Record<string, IslandFnEntry | undefined>,
   /** Methods on `string` receivers beyond the static strIntrinsic set
    * (split/pad/trimStart/trimEnd moved to STR_METHODS — static now).
-   * replace/replaceAll take STRING patterns (no regex is declared). `at`
+   * replace/replaceAll are declared here for their REPLACER overload only:
+   * the string-pattern forms lower statically (STR_METHODS), and
+   * lowerStringMethodCall falls through to the island when the second
+   * argument is not a string, so a static build fences SC2012 rather than
+   * handing a func to the strIntrinsic signature. No regex is declared. `at`
    * returns `string`: out of range, the engine yields undefined and the
    * validated exit refuses it with a catchable TypeError (the documented
    * divergence from `string | undefined`). */

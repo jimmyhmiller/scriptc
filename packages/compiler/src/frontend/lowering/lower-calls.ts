@@ -3880,7 +3880,9 @@ export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
         L.lowerPromiseStaticCall(expr, expr.expression) ??
         lowerPromiseRejectCall(L, expr, expr.expression) ??
         // Before the island path: regex-argument replace/replaceAll/split
-        // lower STATICALLY; only the string-pattern overloads are island.
+        // lower STATICALLY, as do the string-pattern forms (strIntrinsic).
+        // Only replace/replaceAll's REPLACER overload — a function second
+        // argument — is island.
         L.lowerRegexMethodCall(expr, expr.expression) ??
         L.lowerUrlMethodCall(expr, expr.expression) ??
         L.lowerSearchParamsMethodCall(expr, expr.expression) ??

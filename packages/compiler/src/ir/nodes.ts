@@ -1388,7 +1388,13 @@ export type IrStrIntrinsicMethod =
   // The string iterator's step: the full code-POINT character at a UTF-16
   // index (astral chars come back whole where charAt truncates) — for-of
   // over strings desugars onto it, advancing by the result's length.
-  | "cpAt";
+  | "cpAt"
+  /** replace(pattern, replacement) / replaceAll with a STRING pattern —
+   * the regex-pattern forms lower as regexIntrinsic. The replacement
+   * honors GetSubstitution's $$ / $& / $` / $' escapes; $1..$99 stay
+   * literal because a string pattern captures nothing. Result +1. */
+  | "replaceStr"
+  | "replaceAllStr";
 
 /** The typed-array/Buffer method surface (bytesIntrinsic). Receiver/arg
  * conventions (validated): `length`/`byteLength` are property reads → f64;

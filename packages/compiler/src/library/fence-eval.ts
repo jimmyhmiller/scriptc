@@ -78,6 +78,11 @@ export interface LibraryFenceDecl {
 interface SurfaceDetector {
   libFns?: readonly string[];
   strMethods?: readonly string[];
+  /** regexIntrinsic method spellings. One manifest id can lower through
+   * more than one intrinsic: `string.prototype.replace` is strIntrinsic
+   * over a string pattern and regexIntrinsic over a regex one, and the
+   * fence must witness BOTH or the regex overload slips past it. */
+  regexMethods?: readonly string[];
   arrMethods?: readonly string[];
   mapMethods?: readonly string[];
   setMethods?: readonly string[];
@@ -179,6 +184,13 @@ const ARR_DETECTABLE: Record<string, readonly string[] | undefined> = {
   slice: ["slice"],
 };
 
+/** String members whose regex-pattern overload lowers to regexIntrinsic
+ * under the same manifest id (the value is the IrRegexIntrinsicMethod). */
+const STR_REGEX_OVERLOADS: Record<string, string | undefined> = {
+  replace: "replace",
+  replaceAll: "replaceAll",
+};
+
 const MAP_DETECTABLE = new Set(["get", "set", "has", "delete", "clear"]);
 const SET_DETECTABLE = new Set(["add", "has", "delete", "clear"]);
 
@@ -224,7 +236,21 @@ function classifySurface(entry: SurfaceManifestEntry, tax: FenceTaxonomy): Surfa
     }
     if (family === "string") {
       const m = Object.hasOwn(STR_METHODS, member) ? STR_METHODS[member] : undefined;
-      if (m !== undefined) return { kind: "detector", detector: { strMethods: [m.method] } };
+      if (m !== undefined) {
+        // replace/replaceAll are one manifest id over two lowerings: the
+        // string pattern is strIntrinsic, the regex pattern regexIntrinsic
+        // under the member's own name. Both are reach witnesses for the id.
+        const regexTwin = Object.hasOwn(STR_REGEX_OVERLOADS, member)
+          ? STR_REGEX_OVERLOADS[member]
+          : undefined;
+        return {
+          kind: "detector",
+          detector: {
+            strMethods: [m.method],
+            ...(regexTwin !== undefined ? { regexMethods: [regexTwin] } : {}),
+          },
+        };
+      }
     }
     if (family === "array") {
       const methods = Object.hasOwn(ARR_DETECTABLE, member) ? ARR_DETECTABLE[member] : undefined;
@@ -337,6 +363,7 @@ export function resolveLibraryFences(
 interface ReachedSurfaces {
   libFns: Map<string, SrcLoc>;
   strMethods: Map<string, SrcLoc>;
+  regexMethods: Map<string, SrcLoc>;
   arrMethods: Map<string, SrcLoc>;
   mapMethods: Map<string, SrcLoc>;
   setMethods: Map<string, SrcLoc>;
@@ -350,6 +377,7 @@ function collectReachedSurfaces(mod: IrModule): ReachedSurfaces {
   const reached: ReachedSurfaces = {
     libFns: new Map(),
     strMethods: new Map(),
+    regexMethods: new Map(),
     arrMethods: new Map(),
     mapMethods: new Map(),
     setMethods: new Map(),
@@ -370,6 +398,7 @@ function collectReachedSurfaces(mod: IrModule): ReachedSurfaces {
       if (node.kind === "libCall" && typeof node.fn === "string") note(reached.libFns, node.fn, here);
       else if (typeof node.method === "string") {
         if (node.kind === "strIntrinsic") note(reached.strMethods, node.method, here);
+        else if (node.kind === "regexIntrinsic") note(reached.regexMethods, node.method, here);
         else if (node.kind === "arrIntrinsic") note(reached.arrMethods, node.method, here);
         else if (node.kind === "mapIntrinsic") note(reached.mapMethods, node.method, here);
         else if (node.kind === "setIntrinsic") note(reached.setMethods, node.method, here);
@@ -392,6 +421,7 @@ function detectorHit(reached: ReachedSurfaces, det: SurfaceDetector): SrcLoc | n
   return (
     scan(reached.libFns, det.libFns) ??
     scan(reached.strMethods, det.strMethods) ??
+    scan(reached.regexMethods, det.regexMethods) ??
     scan(reached.arrMethods, det.arrMethods) ??
     scan(reached.mapMethods, det.mapMethods) ??
     scan(reached.setMethods, det.setMethods)
