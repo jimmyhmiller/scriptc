@@ -1820,6 +1820,14 @@ function lowerExprInner(L: Lowerer, expr: ts.Expression): IrExpr {
           `reading the abstract property '${expr.name.text}' through a '${L.checker.typeToString(L.typeOf(expr.expression))}'-typed receiver (abstract property declarations are erased at runtime, so no shared slot exists — type the receiver as the concrete class, or declare an abstract getter instead)`,
         );
       }
+      // Same story as the method-call catch-all: a poisoned class defers its
+      // real blocker until a reference asks for it, and this read is that
+      // reference. Flush before the generic fence so the offending FIELD is
+      // named instead of only "reading 'x' from a value of type 'C'".
+      {
+        const recvSym = L.typeOf(expr.expression).getSymbol();
+        if (recvSym) L.flushDeferred(recvSym);
+      }
       L.unsupported(
         "SC1090",
         expr,
@@ -8808,7 +8816,7 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       // 55), then the overflow map's live keys. Other receivers keep the
       // fence: fixed shapes want the literal folds above, and there is no
       // runtime key table to ask.
-      const rIn = lowerRuntimeKeyIn(L, expr, loc);
+      const rIn = lowerRuntimeKeyPresence(L, expr.left, expr.right, loc);
       if (rIn) return rIn;
       // A runtime key over a CHECKED-DYNAMIC receiver (`name in
       // agent.sockets` — both sides computed; the checker may type the
@@ -9025,14 +9033,32 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
    * slots answer their per-value tag test) and then the overflow map's
    * live keys. Null when the pair is outside that shape (the caller keeps
    * its fence). */
-  function lowerRuntimeKeyIn(L: Lowerer, expr: ts.BinaryExpression, loc: SrcLoc): IrExpr | null {
-    if (L.mapTypeOf(L.typeOf(expr.left))?.kind !== "string") return null;
-    const recvT = L.mapTypeOf(L.typeOf(expr.right));
+  /** Takes the key/receiver NODES rather than the binary expression so the
+   * `Object.hasOwn(o, k)` call form can reach it too — those two spellings
+   * differ only on the prototype chain, which a record has none of, so one
+   * helper answers both. `recvFirst` selects the source evaluation order:
+   * `k in o` evaluates the key first, `Object.hasOwn(o, k)` the object. */
+  export function lowerRuntimeKeyPresence(
+    L: Lowerer,
+    keyNode: ts.Expression,
+    recvNode: ts.Expression,
+    loc: SrcLoc,
+    recvFirst = false,
+  ): IrExpr | null {
+    if (L.mapTypeOf(L.typeOf(keyNode))?.kind !== "string") return null;
+    const recvT = L.mapTypeOf(L.typeOf(recvNode));
     if (recvT?.kind !== "record") return null;
     const shape = L.shapes.get(recvT.shapeId);
     if (!shape?.indexValue || shape.tuple) return null;
-    const keyIr = L.lowerExprExpecting(expr.left, STRING);
-    const recv = L.lowerExprExpecting(expr.right, recvT);
+    const keyIr = L.lowerExprExpecting(keyNode, STRING);
+    const recv = L.lowerExprExpecting(recvNode, recvT);
+    // The helper is called as (key, record), so the EMITTED order is always
+    // key-then-record. `k in o` wants exactly that. `Object.hasOwn(o, k)`
+    // wants the opposite, and the two only differ when BOTH operands can
+    // have effects — if either is effect-free, no observation can tell the
+    // orders apart. Decline that one case rather than silently reordering
+    // the user's side effects; the caller's ordinary fences take it.
+    if (recvFirst && !pureReemittable(keyIr) && !pureReemittable(recv)) return null;
     const hkey = `haskey:${recvT.shapeId}`;
     let helper = L.widthHelpers.get(hkey);
     if (!helper) {

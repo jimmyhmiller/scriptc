@@ -17,7 +17,7 @@ import type { ScrDiagnostic } from "../../diagnostics/diagnostic.js";
 import { mixinFnShapeOf } from "./lower-mixins.js";
 import { bufEncoding, dynStringReceiver, lowerArrayFromCall, lowerDynArrayFilterCall, lowerDynArrayFlatMapCall, lowerGroupByStaticCall, lowerIteratorHelperCall, lowerObjectAssignIndexShape, lowerObjectFromEntriesCall, lowerObjectIterOverIndexShape, lowerRegexMethodCall, lowerStringMethodCall, lowerTupleReadMethodCall } from "./lower-containers.js";
 import { lowerChildStreamMethodCall, lowerCreateRequireCall, lowerDirentMethodCall, lowerPerfHooksCall, lowerProcStreamMethodCall, lowerReflectApplyCall, lowerWatcherMethodCall } from "./lower-builtins.js";
-import { droppableStatic, lowerPromiseAllTupleCall, lowerPromiseRejectCall, probeLower, templateRawTextOf } from "./lower-exprs.js";
+import { droppableStatic, lowerPromiseAllTupleCall, lowerPromiseRejectCall, lowerRuntimeKeyPresence, probeLower, templateRawTextOf } from "./lower-exprs.js";
 import { httpClientFnBindingOf, isStreamUndefCallExpr, lowerHttpClientFnCall } from "./lower-server.js";
 import { EMITTER_API_MEMBERS, exactInstanceClassOf, findGenericMethodOn, lowerClassGenericMethodCall, lowerStaticMethodCall, type ClassInfo } from "./lower-classes.js";
 import { emitterRooted, lowerEmitterMethodCall } from "./lower-emitter.js";
@@ -4055,6 +4055,19 @@ export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
           );
         }
       }
+      // The receiver's class may have POISONED during collection, in which
+      // case its real blocker is sitting in deferredDiags waiting for a
+      // reference to make it relevant. Reaching this catch-all IS that
+      // reference: without the flush the only thing reported is the generic
+      // "method calls like 'E.foo'" — and since one bad field rejects a
+      // whole class, a single unreported field can produce thousands of
+      // these with nothing anywhere naming the cause (the sibling
+      // constructor fence even promises "see its own diagnostic"). Flush
+      // first so the field speaks, then fall through to the fence as before.
+      {
+        const recvSym = L.typeOf(expr.expression.expression).getSymbol();
+        if (recvSym) L.flushDeferred(recvSym);
+      }
       L.unsupported("SC1090", expr, `method calls like '${expr.expression.getText()}'`);
     }
 
@@ -7353,6 +7366,19 @@ export function lowerPromiseMethodCall(L: Lowerer, call: ts.CallExpression,
       }
       if (probed?.type.kind !== "record") return null;
       const shape = L.shapes.get(probed.type.shapeId);
+      // An INDEX-SIGNATURE record: its own-key set is the declared fields
+      // plus the overflow map's live entries — exactly what `k in r`
+      // answers here (a record has no prototype chain, so own-ness and
+      // membership coincide), so both spellings share one interned helper.
+      // The guard-table idiom this unblocks is scriptc's own `own()`:
+      //   Object.hasOwn(table, key) ? table[key] : undefined
+      // over a Record<string, T | undefined>.
+      if (shape && shape.indexValue && !shape.tuple) {
+        // JS evaluates the OBJECT first, then the key.
+        const presence = lowerRuntimeKeyPresence(L, keyNode, recvNode, locOf(call), true);
+        if (presence) return presence;
+        return null;
+      }
       if (!shape || shape.tuple || shape.indexValue || shapeHasAccessorSlots(shape)) return null;
       const loc = locOf(call);
       const receiver = L.lowerExpr(recvNode);
