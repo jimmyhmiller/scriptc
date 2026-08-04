@@ -23,6 +23,7 @@ import {
   componentTypeDiag,
   isCheckerPanic,
   genericSignatureTypeDiag,
+  iceDiag,
   indexSignatureTypeDiag,
   intersectionTypeDiag,
   noLoweringDiag,
@@ -6267,6 +6268,28 @@ export class Lowerer {
         ));
       } else if (!(e instanceof PoisonError)) {
         throw e;
+      }
+      // A poison that recorded NOTHING would defer an empty list, and the
+      // declaration then dies SILENTLY: every reference reports only the
+      // generic "no lowering" fence, flushDeferred has nothing to say, and
+      // the sibling construction fence's promise ("see its own diagnostic")
+      // names a diagnostic that does not exist. That is how a single
+      // rejected class produced ~1,700 unexplained diagnostics with no
+      // discoverable cause. Synthesize one so the rejection is at least
+      // visible and attributable. It rides the ICE band, not SC1090: a
+      // missing reason is a compiler bug, not a fact about this code, and
+      // SC1xxx would file it under the "later" roadmap milestone and hand
+      // the coverage report a sentence where it expects a feature noun.
+      if (sink.length === 0) {
+        const decl = symbol ? this.checker.declarationsOf(symbol)[0] : undefined;
+        const name = symbol?.name ?? "<anonymous>";
+        sink.push(
+          iceDiag(
+            `declaration '${name}' was rejected during collection without recording a reason; ` +
+              `every reference to it will fence generically`,
+            decl ? locOf(decl) : { file: this.entry.fileName, start: 0, end: 0 },
+          ),
+        );
       }
       if (!symbol) {
         for (const d of sink) this.pushDiag(d);
