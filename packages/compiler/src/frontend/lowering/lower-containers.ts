@@ -307,7 +307,10 @@ function lowerOptionalDefaultArg(
         ? call.arguments[0]!
         : null;
       if (name === "push" && spreadArg && ts.isSpreadElement(spreadArg)) {
-        let src = L.lowerExpr(spreadArg.expression);
+        // An inline array LITERAL spread (`a.push(...[x, y])`) types as a
+        // TUPLE, which no same-element check can accept — lower it against the
+        // receiver's array type so the literal takes that shape directly.
+        let src = pushSpreadSource(L, spreadArg.expression, elem);
         // `a.push(...someSet)`: a same-element Set drains first
         // (setIntrinsic toArray — insertion order), then appends.
         if (src.type.kind === "set" && typeEquals(src.type.elem, elem)) {
@@ -321,6 +324,50 @@ function lowerOptionalDefaultArg(
           );
         }
         return { kind: "arrIntrinsic", method: "pushSpread", receiver, args: [src], type: F64, loc };
+      }
+      // `a.push(x, ...ys, z)` — a MIXED argument list. The sole-spread fast
+      // path above appends without an intermediate allocation, but the moment
+      // a fixed argument joins the spread it declined and the SpreadElement
+      // node reached the generic argument map below, where it hit the
+      // catch-all UNSUPPORTED_EXPR table and printed "spread arguments are
+      // not supported yet". Nothing about push is fixed-arity — it is
+      // variadic by definition — so the message was a misnomer.
+      //
+      // Desugar by GATHERING the whole argument list into one fresh array
+      // literal (arrayLit already carries a `spreads` index mask), then
+      // appending that with the same pushSpread intrinsic. Gathering, rather
+      // than a sequence of push/pushSpread calls on the receiver, is what
+      // makes `a.push(x, ...a)` JS-exact: JS evaluates every argument — and
+      // iterates spread sources to completion — BEFORE any append, so the
+      // spread must see the PRE-push array. An in-place append sequence would
+      // let the first append be visible to the second spread's length
+      // snapshot.
+      if (name === "push" && call.arguments.some((a) => ts.isSpreadElement(a))) {
+        const elems: IrExpr[] = [];
+        const spreads: number[] = [];
+        for (const a of call.arguments) {
+          if (ts.isSpreadElement(a)) {
+            let src = pushSpreadSource(L, a.expression, elem);
+            // A same-element Set drains to an array first (insertion order),
+            // matching the sole-spread path's rule.
+            if (src.type.kind === "set" && typeEquals(src.type.elem, elem)) {
+              src = { kind: "setIntrinsic", method: "toArray", receiver: src, args: [], type: arrayOf(src.type.elem), loc };
+            }
+            if (!typeEquals(src.type, receiverIr)) {
+              L.unsupported(
+                "SC1090",
+                a,
+                `pushing a spread of '${L.fmt(src.type)}' onto a '${L.fmt(receiverIr)}' array (only a same-element-type array spreads)`,
+              );
+            }
+            spreads.push(elems.length);
+            elems.push(src);
+            continue;
+          }
+          elems.push(L.lowerExprExpecting(a, elem));
+        }
+        const gathered: IrExpr = { kind: "arrayLit", elems, spreads, type: arrayOf(elem), loc };
+        return { kind: "arrIntrinsic", method: "pushSpread", receiver, args: [gathered], type: F64, loc };
       }
       // Pushed values flow into the element slot like an assignment would:
       // union-element arrays wrap plain arm values (coerceInto is inert
@@ -5207,6 +5254,18 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
   }
 
 /* ── typed arrays / Buffer ─────────────────────────────────────────────── */
+
+/** A push spread's source, lowered. An inline array literal is lowered
+ * AGAINST the receiver's array type (a literal otherwise types as a tuple,
+ * which no same-element-type check can accept); everything else — an array
+ * variable, a Set to drain — lowers on its own and meets the caller's check. */
+function pushSpreadSource(L: Lowerer, expr: ts.Expression, elem: IrType): IrExpr {
+  let e: ts.Expression = expr;
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return ts.isArrayLiteralExpression(e)
+    ? L.lowerExprExpecting(expr, arrayOf(elem))
+    : L.lowerExpr(expr);
+}
 
 /** The typed-array constructors with a runtime representation, by lib
  * interface name. The other TypedArray flavors (Int8Array, Float64Array,
