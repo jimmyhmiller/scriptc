@@ -4826,9 +4826,10 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
 
 /** Regex method calls, both directions: `re.test(s)` on a regex receiver,
    * and `s.replace(re, tpl)` / `s.replaceAll(re, tpl)` / `s.split(re)` on a
-   * string receiver whose FIRST ARGUMENT is a regex (the string-pattern
-   * overloads keep their island lowering — the argument's mapped type is
-   * what routes here, before lowerIslandMethodCall can claim the name).
+   * string receiver whose FIRST ARGUMENT is a regex (the STRING-pattern
+   * forms lower as strIntrinsic instead; only replace/replaceAll's replacer
+   * overload keeps its island lowering — the argument's mapped type is what
+   * routes here, before lowerIslandMethodCall can claim the name).
    * Null when neither shape matches. */
   export function lowerRegexMethodCall(L: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,
@@ -5029,6 +5030,21 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
       // string gate.
       if (receiverIr?.kind !== "string" && !isRequireMainFilename(L, access.expression)) return null;
       if (!L.isStdlibMember(access)) return null;
+    }
+    // replace/replaceAll's REPLACER overload (a FUNCTION second argument)
+    // has no static lowering — only the string-pattern form is strIntrinsic.
+    // Fall through so lowerIslandMethodCall keeps its --dynamic story and a
+    // static build refuses with SC2012, not an ICE: claiming the call here
+    // would hand a func-typed argument to STR_INTRINSIC_SIGS.replaceStr and
+    // fail validation as SC9001. The type is read BEFORE lowering the args —
+    // lowering an arrow interns a function, so split's lower-then-fence
+    // shape below cannot be reused where the path must fall through.
+    if (
+      (entry.method === "replaceStr" || entry.method === "replaceAllStr") &&
+      call.arguments.length === 2 &&
+      L.mapTypeOf(L.typeOf(call.arguments[1]!))?.kind !== "string"
+    ) {
+      return null;
     }
     // The lib declares optional parameters beyond the lowered forms
     // (includes/startsWith/endsWith take a position); fence the unlowered

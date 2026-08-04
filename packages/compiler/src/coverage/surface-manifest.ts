@@ -168,12 +168,24 @@ export function generateSurfaceManifest(compilerVersion: string): SurfaceManifes
 
   // ── stdlib: string / array / map / set method surfaces ────────────────
   for (const [name, entry] of Object.entries(STR_METHODS)) {
+    // A name can be BOTH static and island-only by call shape: replace /
+    // replaceAll lower statically over a string pattern but keep the
+    // replacer (function) overload in the engine. The static row wins the
+    // id — the overlap earns a tail saying the other shapes are SC2012 —
+    // and the island loop below skips what is projected here. Same shape as
+    // the Math and Number surfaces; string was the one naive projection,
+    // which is how two rows could claim stdlib.string.replace.
+    const island = ISLAND_SURFACE.string[name];
     add({
       id: `stdlib.string.${name}`,
       kind: "stdlib",
       name: `string.prototype.${name}`,
       status: "static",
-      note: arityNote(entry.minArgs, entry.maxArgs),
+      note:
+        arityNote(entry.minArgs, entry.maxArgs) +
+        (island !== undefined
+          ? "; other declared call shapes run only in the embedded dynamic engine (SC2012 without --dynamic)"
+          : ""),
     });
   }
   for (const name of [...ARRAY_METHODS]) {
@@ -250,6 +262,7 @@ export function generateSurfaceManifest(compilerVersion: string): SurfaceManifes
     }
   }
   for (const name of Object.keys(ISLAND_SURFACE.string)) {
+    if (Object.hasOwn(STR_METHODS, name)) continue; // projected static above
     add({
       id: `stdlib.string.${name}`,
       kind: "stdlib",

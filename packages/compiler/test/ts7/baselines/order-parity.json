@@ -5476,6 +5476,36 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2672-http-request-response-callback.ts": {
+   "order": [
+    "<repo>/tests/corpus/2672-http-request-response-callback.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2673-number-tostring-radix.ts": {
+   "order": [
+    "<repo>/tests/corpus/2673-number-tostring-radix.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2674-string-replace-string-pattern.ts": {
+   "order": [
+    "<repo>/tests/corpus/2674-string-replace-string-pattern.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2675-string-code-point-at.ts": {
+   "order": [
+    "<repo>/tests/corpus/2675-string-code-point-at.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/corpus/2676-string-split-limit.ts": {
+   "order": [
+    "<repo>/tests/corpus/2676-string-split-limit.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"

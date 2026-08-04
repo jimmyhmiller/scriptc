@@ -461,7 +461,11 @@ export const ISLAND_SURFACE = {
   } as Record<string, IslandFnEntry | undefined>,
   /** Methods on `string` receivers beyond the static strIntrinsic set
    * (split/pad/trimStart/trimEnd moved to STR_METHODS — static now).
-   * replace/replaceAll take STRING patterns (no regex is declared). `at`
+   * replace/replaceAll are declared here for their REPLACER overload only:
+   * the string-pattern forms lower statically (STR_METHODS), and
+   * lowerStringMethodCall falls through to the island when the second
+   * argument is not a string, so a static build fences SC2012 rather than
+   * handing a func to the strIntrinsic signature. No regex is declared. `at`
    * returns `string`: out of range, the engine yields undefined and the
    * validated exit refuses it with a catchable TypeError (the documented
    * divergence from `string | undefined`). */
