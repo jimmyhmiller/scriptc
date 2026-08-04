@@ -788,8 +788,11 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // this way (`for (const v of [])`'s loop var, the empty literal's
   // `never[]` element) — so any representation is unobservable; f64 is the
   // cheapest slot. Return positions never reach here (declaredReturnType
-  // and the signature branches map never returns to VOID first), and
-  // construction sites cannot exist (nothing has type never to feed them).
+  // and the signature branches map never returns to VOID first). A
+  // CONSTRUCTION site does exist, though: the exhaustiveness idiom
+  // (`const _never: never = x` after a total switch) declares a binding of
+  // this type, which is why the guard has its own lowering in lower-stmts
+  // rather than relying on nothing ever reaching the slot.
   if (flags & ts.TypeFlags.Never) return F64;
   // `unknown` is a VALUE with a runtime representation (the dyn JSON dyn —
   // JSON.parse results and unknown-typed locals/params/returns).

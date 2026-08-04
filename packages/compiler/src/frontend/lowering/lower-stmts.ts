@@ -2873,6 +2873,46 @@ export function lowerStmt(L: Lowerer, stmt: ts.Statement): IrStmt | IrStmt[] | n
     return lowered;
   }
 
+/** The one use of a `never`-typed exhaustiveness guard that cannot observe
+ * the synthesized zero: `void _exhaustive`, the standard silencer for the
+ * unused-binding lint. Its result is undefined whatever the slot holds, so
+ * it stays legal while every other read is fenced. */
+function unobservableGuardUse(ref: ts.Node): boolean {
+  const parent: ts.Node | undefined = ref.parent;
+  return parent !== undefined && ts.isVoidExpression(parent) && parent.expression === ref;
+}
+
+/** The first reference to an exhaustiveness guard's binding that could
+ * OBSERVE its value — the fence gate for the guard lowering below. The
+ * guard's slot holds a synthesized zero, not the tag that actually
+ * arrived, so `String(_exhaustive)` or `return _exhaustive` would be a
+ * silent wrong answer if a cast (or unchecked runtime data) reaches the
+ * arm for real. Scans the whole enclosing function (or file), NESTED
+ * functions included: a closure capturing the binding reads the same
+ * slot, and is also the shape that would otherwise race
+ * predeclareForwardCapture's TDZ box. Returns null when nothing reads it
+ * — the throw/return spellings the idiom is actually written with. */
+function observableGuardRead(L: Lowerer, decl: ts.VariableDeclaration, sym: ts.Symbol, name: string): ts.Node | null {
+  let root: ts.Node = decl;
+  for (;;) {
+    const parent: ts.Node | undefined = root.parent;
+    if (parent === undefined) break;
+    root = parent;
+    if (ts.isFunctionLike(root) || ts.isSourceFile(root)) break;
+  }
+  let observed: ts.Node | null = null;
+  ts.walkPreorder(root, (node) => {
+    // Cheap text filter before the checker: guard bindings are named once
+    // and referenced a handful of times inside a large enclosing body.
+    if (!ts.isIdentifier(node) || node.text !== name || node === decl.name) return;
+    if (L.checker.getSymbolAtLocation(node) !== sym) return;
+    if (unobservableGuardUse(node)) return;
+    observed = node;
+    return "stop";
+  });
+  return observed;
+}
+
 export function lowerVarDecl(L: Lowerer, decl: ts.VariableDeclaration, isLet: boolean): IrStmt | null {
     // --provenance-sources: an elided pure-annotated dead const emits
     // nothing (collectGlobals registered no global by the same test —
@@ -2880,6 +2920,82 @@ export function lowerVarDecl(L: Lowerer, decl: ts.VariableDeclaration, isLet: bo
     // probes below would otherwise claim the call-initializer shape and
     // put its fences on the build.
     if (provenanceElidedConstDecl(L, decl)) return null;
+
+    // THE EXHAUSTIVENESS GUARD — `const _exhaustive: never = t` in a
+    // switch's default arm (or an else branch), the standard way to make
+    // tsc prove a discriminated union was covered. The binding's DECLARED
+    // type is `never`, and a never slot is f64 (types.ts: any
+    // representation is unobservable) — so coercing the initializer into
+    // it asks a union to become a number and fails with a baffling
+    // "expected 'number'". The claim that never construction sites cannot
+    // exist held only until this idiom: tsc narrows `t` to never here
+    // while the VALUE is still the union.
+    //
+    // Reaching this statement means the union carried a tag the switch
+    // did not cover, so the binding can hold nothing meaningful and the
+    // guard's own throw/return is what runs. The initializer still
+    // EVALUATES — JS would run its effects before the assignment — and
+    // the slot takes the cheap zero.
+    //
+    // The zero is only honest while nothing READS the binding: a cast or
+    // unchecked runtime data can reach the arm for real, and then
+    // `String(_exhaustive)` would answer "0" where Node answers the value
+    // that arrived. So every reference is fenced except the `void
+    // _exhaustive` lint-silencer, whose result is undefined either way —
+    // preserving the value would mean representing an inhabited `never`,
+    // which this lowering deliberately does not do.
+    //
+    // The declared type is resolved through the CHECKER, not matched as
+    // the `never` keyword: `type Exhausted = never` is the same idiom
+    // spelled through an alias, and an intersection that collapses to
+    // never is the same uninhabited slot.
+    if (
+      decl.type !== undefined &&
+      (L.checker.getTypeFromTypeNode(decl.type).flags & ts.TypeFlags.Never) !== 0 &&
+      decl.initializer !== undefined &&
+      ts.isIdentifier(decl.name)
+    ) {
+      const declSym = L.checker.getSymbolAtLocation(decl.name);
+      // A module-level binding already has global storage of its own —
+      // leave it to the ordinary path rather than minting a second slot.
+      // An unresolvable name goes there too: without a symbol neither the
+      // read fence nor the forward-capture lookup below can be trusted.
+      if (declSym !== undefined && !L.globalsBySymbol.has(declSym)) {
+        const observed = observableGuardRead(L, decl, declSym, decl.name.text);
+        if (observed) {
+          L.unsupported(
+            "SC1090",
+            observed,
+            `reading the value of the 'never'-typed exhaustiveness guard '${decl.name.text}'`,
+            "the guard binding proves the switch was total; its slot holds no value, so a read that can observe one would answer 0 rather than whatever tag actually arrived — write 'void " +
+              `${decl.name.text}' to silence the unused-binding lint, and report the subject through a separately typed binding if the value must be printed`,
+          );
+        }
+        const loc = locOf(decl);
+        const evaluate: IrStmt = { kind: "exprStmt", expr: L.lowerExpr(decl.initializer), loc };
+        // An earlier nested function already captured this binding, so
+        // predeclareForwardCapture minted its scope-entry TDZ box: fill
+        // THAT box rather than shadowing it with a second local the
+        // capture can never see (the box would stay empty and every read
+        // through it would throw Node's TDZ ReferenceError).
+        const pre = L.tdzPredeclared.get(declSym);
+        if (pre) {
+          // Defensive: the box took irTypeOf(name), which maps never to
+          // f64 — anything else has no zero to fill it with.
+          if (pre.type.kind !== "f64") L.unsupported("SC1090", decl, "this 'never'-typed exhaustiveness guard's forward capture");
+          L.tdzPredeclared.delete(declSym);
+          const zero: IrExpr = { kind: "numLit", value: 0, type: pre.type, loc };
+          return { kind: "block", body: [evaluate, { kind: "assign", localId: pre.id, value: zero, loc }], loc };
+        }
+        const local = L.declareLocal(decl.name, decl.name.text, F64, isLet);
+        const zero: IrExpr = { kind: "numLit", value: 0, type: F64, loc };
+        return {
+          kind: "block",
+          body: [evaluate, { kind: "varDecl", localId: local.id, init: zero, loc }],
+          loc,
+        };
+      }
+    }
 
     // A TRAP declaration — the initializer's chain roots at an
     // ambient-undefined name (`declare function factory...; const make =

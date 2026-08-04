@@ -1,0 +1,44 @@
+exhaustive-never-read.ts:20:45 - error SC1090: reading the value of the 'never'-typed exhaustiveness guard 'unreachable' is not supported yet
+
+  19 |       const unreachable: never = s;
+  20 |       throw new Error(`unreachable ${String(unreachable)}`);
+     |                                             ^~~~~~~~~~~
+  21 |     }
+
+  hint: the guard binding proves the switch was total; its slot holds no value, so a read that can observe one would answer 0 rather than whatever tag actually arrived — write 'void unreachable' to silence the unused-binding lint, and report the subject through a separately typed binding if the value must be printed
+
+exhaustive-never-read.ts:20:45 - error SC2004: uses of 'unreachable' inherit the blocker on its declaration
+
+  19 |       const unreachable: never = s;
+  20 |       throw new Error(`unreachable ${String(unreachable)}`);
+     |                                             ^~~~~~~~~~~
+  21 |     }
+
+  hint: the declaration of 'unreachable' did not compile — fix the diagnostic reported there and these sites clear with it
+
+exhaustive-never-read.ts:31:10 - error SC1090: reading the value of the 'never'-typed exhaustiveness guard '_exhaustive' is not supported yet
+
+  30 |   const _exhaustive: never = s;
+  31 |   return _exhaustive;
+     |          ^~~~~~~~~~~
+  32 | }
+
+  hint: the guard binding proves the switch was total; its slot holds no value, so a read that can observe one would answer 0 rather than whatever tag actually arrived — write 'void _exhaustive' to silence the unused-binding lint, and report the subject through a separately typed binding if the value must be printed
+
+exhaustive-never-read.ts:31:10 - error SC2004: uses of '_exhaustive' inherit the blocker on its declaration
+
+  30 |   const _exhaustive: never = s;
+  31 |   return _exhaustive;
+     |          ^~~~~~~~~~~
+  32 | }
+
+  hint: the declaration of '_exhaustive' did not compile — fix the diagnostic reported there and these sites clear with it
+
+exhaustive-never-read.ts:36:44 - error SC1090: reading the value of the 'never'-typed exhaustiveness guard 'guard' is not supported yet
+
+  35 | function peeked(s: Suit): string {
+  36 |   const peek = (): string => `saw ${String(guard)}`;
+     |                                            ^~~~~
+  37 |   if (s === "clubs") return "black";
+
+  hint: the guard binding proves the switch was total; its slot holds no value, so a read that can observe one would answer 0 rather than whatever tag actually arrived — write 'void guard' to silence the unused-binding lint, and report the subject through a separately typed binding if the value must be printed

@@ -5476,6 +5476,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2677-exhaustive-never.ts": {
+   "order": [
+    "<repo>/tests/corpus/2677-exhaustive-never.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"
@@ -6762,6 +6768,12 @@
   "<repo>/tests/diagnostics/exceptions.ts": {
    "order": [
     "<repo>/tests/diagnostics/exceptions.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/exhaustive-never-read.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/exhaustive-never-read.ts"
    ],
    "diags": []
   },
