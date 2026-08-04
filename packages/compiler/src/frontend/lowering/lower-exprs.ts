@@ -5621,6 +5621,46 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
     ts.forEachChild(node, (child) => rejectThisInObjectAccessor(L, child));
   }
 
+/** True when a string element read typed `string | undefined` (the
+   * noUncheckedIndexedAccess shape) can lower to charAt without any
+   * observable difference from JS. charAt answers "" where JS answers
+   * `undefined`, so exactly three parent shapes qualify — anything else
+   * (notably storing the read in a binding that is later compared with
+   * undefined) keeps the fence:
+   *   (a) `s[i]!` — the user ASSERTED non-undefined; the read inherits the
+   *       already-shipping out-of-range divergence of the non-nUIA path.
+   *   (b) `s[i] === "x"` / `!==` / `==` / `!=` against a NONEMPTY string
+   *       literal — JS-exact even out of range (`undefined === "x"` is
+   *       false, and so is `"" === "x"`). An EMPTY literal is rejected:
+   *       `s[i] === ""` is false in JS but true through charAt.
+   *   (c) `s[i] ?? ""` with the read on the LEFT — JS-exact, since charAt
+   *       already answers "" out of range. */
+  function strIndexUndefinedUnobservable(expr: ts.ElementAccessExpression): boolean {
+    let node: ts.Node = expr;
+    let parent: ts.Node | undefined = expr.parent;
+    while (parent !== undefined && ts.isParenthesizedExpression(parent)) {
+      node = parent;
+      parent = parent.parent;
+    }
+    if (parent === undefined) return false;
+    if (ts.isNonNullExpression(parent)) return true;
+    if (!ts.isBinaryExpression(parent)) return false;
+    const op = parent.operatorToken.kind;
+    if (
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken
+    ) {
+      const other: ts.Expression | null =
+        parent.left === node ? parent.right : parent.right === node ? parent.left : null;
+      if (other === null) return false;
+      return ts.isStringLiteral(other) && other.text.length > 0;
+    }
+    if (op === ts.SyntaxKind.QuestionQuestionToken) {
+      return parent.left === node && ts.isStringLiteral(parent.right) && parent.right.text.length === 0;
+    }
+    return false;
+  }
+
 /** `a[i]` reads. Only f64 indices into array receivers are modeled; JS
    * string-key element access (`a["length"]`) and string indexing (`s[0]`
    * typechecks against the lib's index signature; use .charAt) stay out. */
@@ -5902,10 +5942,20 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
         // out-of-range or fractional index where JS reads `undefined` —
         // SEMANTICS.md documents the divergence; in-range integer reads
         // (the loop pattern) are JS-exact. Under noUncheckedIndexedAccess
-        // the read types `string | undefined`, which charAt cannot honor —
-        // fenced.
+        // the read types `string | undefined`, which charAt cannot honor in
+        // general — a stored `const c = s[i]` really can be observed as
+        // undefined, and unlike an array element read there is no trap to
+        // make the difference loud (charAt answers ""), so lowering it to a
+        // bare string would silently falsify the very check nUIA exists to
+        // make meaningful. The read is admitted only where the `undefined`
+        // is UNOBSERVABLE — the three parent shapes
+        // strIndexUndefinedUnobservable names — and stays fenced otherwise.
         const index = L.lowerExpr(expr.argumentExpression);
-        if (index.type.kind === "f64" && L.mapTypeOf(L.typeOf(expr))?.kind === "string") {
+        const resT = L.mapTypeOf(L.typeOf(expr));
+        const stringish =
+          resT?.kind === "string" || (resT !== null && resT !== undefined && nullableStringType(L, resT));
+        if (index.type.kind === "f64" && stringish &&
+            (resT?.kind === "string" || strIndexUndefinedUnobservable(expr))) {
           const recv = L.lowerExpr(expr.expression);
           return { kind: "strIntrinsic", method: "charAt", receiver: recv, args: [index], type: STRING, loc: locOf(expr) };
         }
