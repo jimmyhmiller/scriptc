@@ -438,8 +438,13 @@ function resolveExportsTypes(
  * the walk stops at the nearest package.json either way). An imports-field
  * TARGET that is not "./"-relative is Node's PACKAGE_RESOLVE re-entry (an
  * alias may name another package — including the package's own self-name):
- * the project half of that re-entry resolves here; bare targets naming
- * real node_modules packages stay other resolvers' business. */
+ * BOTH halves of that re-entry resolve here — the self-name rule and, when
+ * that misses, the ordinary node_modules walk — because the SPECIFIER is
+ * package-internal, and 5.9.3 accordingly reports even the node_modules
+ * answer as a non-external resolution (resolver parity pins it). The
+ * node_modules half is flagged `external` so the compile can keep treating
+ * it as what it is: not a program source, fenced with the package
+ * specifiers (resolveProjectSourceImport). */
 
 /** The nearest directory at or above `dir` holding a package.json, or
  * null. Node's LOOKUP_PACKAGE_SCOPE, minus the node_modules stop (callers
@@ -477,20 +482,60 @@ export function nearestPkgJsonPath(fromFile: string): string | null {
   return dir === null ? null : join(dir, "package.json");
 }
 
-/** Resolves a PROJECT-INTERNAL package.json-mediated specifier from
- * `fromFile` — `#alias` (the imports field) or a self-name reference (the
- * nearest package.json's own name through its exports) — to an absolute
- * source path with the usual bundler extension substitution, or null.
- * Relative specifiers, real node_modules packages, and builtins are other
+/** True when the nearest package.json's imports field MAPS a "#"
+ * specifier — Node's own first question, whose "no" is exactly
+ * ERR_PACKAGE_IMPORT_NOT_DEFINED. A mapped alias whose TARGET leaves the
+ * project (an installed package, a declaration-only file) still resolves
+ * for Node; resolveProjectImport answers null for that and for a genuinely
+ * unmapped specifier alike, so only this tells the two apart. The bare "#"
+ * is never a valid specifier name, so it never maps. */
+export function importsFieldMaps(fromFile: string, specifier: string): boolean {
+  if (!specifier.startsWith("#") || specifier === "#") return false;
+  const pkgDir = nearestPkgDir(dirname(resolve(fromFile)));
+  if (pkgDir === null) return false;
+  const pkg = pkgJsonOf(pkgDir) as (PkgJson & { imports?: unknown }) | null;
+  if (!pkg) return false;
+  return resolveImportsField(pkg.imports, specifier) !== null;
+}
+
+/** One resolved package.json-mediated specifier. `external` marks the
+ * answer Node's PACKAGE_RESOLVE re-entry found in node_modules: a real
+ * resolution (5.9.3 answers it too, non-external, because the SPECIFIER is
+ * package-internal), but an INSTALLED package's file rather than one of the
+ * program's own sources. */
+interface ProjectImportResolution {
+  path: string;
+  external: boolean;
+}
+
+/** Resolves a package.json-mediated specifier from `fromFile` — `#alias`
+ * (the imports field) or a self-name reference (the nearest package.json's
+ * own name through its exports) — the way 5.9.3 and Node do: to an absolute
+ * path with the usual bundler extension substitution, or null. Relative
+ * specifiers, plain bare package specifiers, and builtins are other
  * resolvers' business; callers try those first. */
 export function resolveProjectImport(fromFile: string, specifier: string): string | null {
+  return projectImportResolution(fromFile, specifier)?.path ?? null;
+}
+
+/** resolveProjectImport narrowed to answers INSIDE the project — the
+ * question the COMPILE asks. A `#alias` whose imports target PACKAGE_
+ * RESOLVEs into node_modules resolves fine (above), but it names an
+ * installed package: it is no more a program module edge than the target's
+ * own spelling would be, and it meets the same package fence. */
+export function resolveProjectSourceImport(fromFile: string, specifier: string): string | null {
+  const r = projectImportResolution(fromFile, specifier);
+  return r === null || r.external ? null : r.path;
+}
+
+function projectImportResolution(fromFile: string, specifier: string): ProjectImportResolution | null {
   // --provenance-sources (flag-gated; the registry is empty otherwise): a
   // registered bare specifier answers its attested SOURCE entry — the one
   // chokepoint that makes preflight's user-module edges, the module
   // order, and the CJS link check all agree the package compiles as
   // program modules instead of island-embedding its published dist.
   const provenance = provenanceEntryFor(specifier);
-  if (provenance !== null) return provenance;
+  if (provenance !== null) return { path: provenance, external: false };
   const pkgDir = nearestPkgDir(dirname(resolve(fromFile)));
   if (pkgDir === null) return null;
   const pkg = pkgJsonOf(pkgDir) as (PkgJson & { imports?: unknown; exports?: unknown; type?: string }) | null;
@@ -505,10 +550,17 @@ export function resolveProjectImport(fromFile: string, specifier: string): strin
     // a bare specifier (Node's PACKAGE_IMPORTS_EXPORTS_RESOLVE): the
     // project-internal half of that re-entry is the self-name rule below —
     // recurse with the target as the specifier (from the same package
-    // scope). Targets naming real node_modules packages answer null here;
-    // callers' npm resolution owns those.
+    // scope) — and a miss there falls to the node_modules walk the target's
+    // own spelling would take, which is where an alias for an INSTALLED
+    // package lands. Both are resolutions (Node loads either happily, and
+    // parity with 5.9.3 requires answering both); only the second is
+    // `external`, so the compile can still fence it as a package.
     if (target !== null && !target.startsWith("./") && !target.startsWith("#")) {
-      return resolveProjectImport(join(pkgDir, "package.json"), target);
+      const scopeFile = join(pkgDir, "package.json");
+      const selfName = projectImportResolution(scopeFile, target);
+      if (selfName !== null) return selfName;
+      const npm = resolveBareModule(scopeFile, target);
+      return npm === null ? null : { path: npm.typesFile, external: true };
     }
   } else if (typeof pkg.name === "string" && pkg.name !== "" && pkg.exports !== undefined) {
     // Self-name: the specifier's package-name part must equal the nearest
@@ -522,7 +574,8 @@ export function resolveProjectImport(fromFile: string, specifier: string): strin
   }
   if (target === null) return null;
   const path = join(pkgDir, target);
-  return loadAsFile(path) ?? (isFile(path) ? path : null);
+  const file = loadAsFile(path) ?? (isFile(path) ? path : null);
+  return file === null ? null : { path: file, external: false };
 }
 
 /* 5.9.3 with allowJs resolves node_modules in TWO FULL PASSES (probed): the

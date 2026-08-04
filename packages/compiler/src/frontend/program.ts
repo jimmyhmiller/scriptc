@@ -50,7 +50,7 @@ import {
   tscPassthroughDiag,
   unsupportedDiag,
 } from "../diagnostics/diagnostic.js";
-import { isNodeModulesPath, nearestPkgJsonPath, projectDtsRuntimeSibling, resolveBareModule, resolveProjectImport, resolveRelativeModule, resolveTypeDirective, setProjectRealm } from "./resolve.js";
+import { importsFieldMaps, isNodeModulesPath, nearestPkgJsonPath, projectDtsRuntimeSibling, resolveBareModule, resolveProjectSourceImport, resolveRelativeModule, resolveTypeDirective, setProjectRealm } from "./resolve.js";
 import { probeNodeImportRefusal, probeNodeRequireRefusal } from "./npm.js";
 import { isNpmStaticPackage, npmStaticActive, npmStaticFsShadow, npmStaticPackageOfPath, reportNpmStaticOffender, setNpmStaticPackages } from "./npm-static.js";
 import { provenanceEntryFor, provenancePaths } from "./provenance-registry.js";
@@ -1268,8 +1268,8 @@ function resolveNpmImport7(
     return null;
   }
   // --provenance-sources: a registered specifier is NOT an npm import —
-  // its attested source compiles as program modules (resolveProjectImport
-  // answers the entry), so no island embed and no .d.ts type surface.
+  // its attested source compiles as program modules (the project-import
+  // resolver answers the entry), so no island embed and no .d.ts surface.
   if (provenanceEntryFor(specifier) !== null) return null;
   const resolved = resolveBareModule(fromFileName, specifier);
   if (!resolved) return null;
@@ -1709,7 +1709,45 @@ function preflight7(load: LoadResult): {
           diags.push(externalHostModuleDiag7(fromSpec, stmt));
           continue;
         }
-        if (!isRelativeSpecifier(fromSpec)) {
+        // "#" specifiers are the imports-field family — PACKAGE-INTERNAL
+        // subpaths, not package specifiers. An alias that package.json
+        // maps to one of the program's OWN sources is a module edge:
+        // resolveImport7 (relative-only) would answer null and the edge
+        // would vanish — the target would never join the module order and
+        // its top-level code would never run, a silent divergence from
+        // Node rather than a fence — so it resolves through the project
+        // resolver and skips the package/builtin fence below. A null from
+        // that resolver is NOT "unmapped", though: it is equally the
+        // answer for a mapped alias whose target lands OUTSIDE the program
+        // (an installed package, a declaration-only file), which Node
+        // resolves happily. Only a specifier the imports field never maps
+        // is Node's refusal (the crash below); every other "#" alias keeps
+        // the same story its target's own specifier would have had, by
+        // meeting the fence with the package and builtin specifiers.
+        const projReDep = fromSpec.startsWith("#") ? resolveProjectImportSf7(program, sf, fromSpec) : null;
+        if (projReDep === null && fromSpec.startsWith("#") && !importsFieldMaps(sf.fileName, fromSpec)) {
+          const pkgJson = nearestPkgJsonPath(sf.fileName);
+          refusals.get(sf)!.push({
+            crash: {
+              message:
+                fromSpec === "#"
+                  ? `Invalid module "#" is not a valid internal imports specifier name imported from ${sf.fileName}`
+                  : `Package import specifier "${fromSpec}" is not defined${pkgJson !== null ? ` in package ${pkgJson}` : ""} imported from ${sf.fileName}`,
+              className: "%TypeError",
+              loc: locOf7(stmt),
+            },
+            fallback: unsupportedDiag(
+              "SC1010",
+              locOf7(stmt),
+              fromSpec === "#"
+                ? `the '#' re-export (Node rejects the bare '#' specifier as invalid)`
+                : `the '${fromSpec}' re-export (no package.json imports-field entry maps it)`,
+            ),
+            pos: stmt.getStart(sf),
+          });
+          continue;
+        }
+        if (!isRelativeSpecifier(fromSpec) && projReDep === null) {
           // NAMED re-exports from a SUPPORTED builtin pass (`export { ok }
           // from "node:assert"` — a universal re-export facade facade): the
           // statement binds nothing locally and evaluates nothing (builtins
@@ -1735,6 +1773,9 @@ function preflight7(load: LoadResult): {
           // through the alias chain. Star re-exports and unresolvable
           // specifiers keep the fence (no member list to bind / nothing
           // installed to load).
+          // ("#" specifiers can never name an npm package — they are the
+          // imports-field family, and a mapped alias reaching here already
+          // failed to answer a project source.)
           if (
             stmt.exportClause !== undefined &&
             ts.isNamedExports(stmt.exportClause) &&
@@ -1746,7 +1787,9 @@ function preflight7(load: LoadResult): {
           diags.push(unsupportedDiag("SC1014", locOf7(stmt), "re-exports from packages or builtin modules"));
           continue;
         }
-        const reDep = resolveImport7(program, sf, fromSpec);
+        // Relative edges keep the filesystem resolver; a "#" alias that
+        // reaches here already answered a program source above.
+        const reDep: ts.SourceFile | null = projReDep ?? resolveImport7(program, sf, fromSpec);
         // `export * as ns from "./m"` re-exports the module NAMESPACE
         // object under a name: importers' `x.ns.member` reads resolve
         // statically through the same alias machinery as `import * as ns`
@@ -1858,7 +1901,7 @@ function preflight7(load: LoadResult): {
       // — scriptc's own limitations, named as such).
       let projDep: ts.SourceFile | null = null;
       if (isBare && npmStaticDep === null) {
-        const resolved = resolveProjectImport(sf.fileName, spec);
+        const resolved = resolveProjectSourceImport(sf.fileName, spec);
         projDep = resolved !== null ? (program.getSourceFile(resolved) ?? null) : null;
         if (projDep !== null && projDep.isDeclarationFile) {
           diags.push(
@@ -2271,7 +2314,7 @@ function cjsNamedImportLinkCheck(
     if (isRelative(spec)) return resolveImport7(program, from, spec);
     const npmStatic = npmStaticDepSf7(program, from, spec);
     if (npmStatic !== null) return npmStatic;
-    const p = resolveProjectImport(from.fileName, spec);
+    const p = resolveProjectSourceImport(from.fileName, spec);
     return p !== null ? (program.getSourceFile(p) ?? null) : null;
   };
   // Reexport targets union in only when they resolve to CommonJS program
@@ -2518,8 +2561,8 @@ export function orderedImportsOf(
     // Relative edges as ever; PROJECT imports (#alias/self-name — the
     // package.json-mediated specifiers preflight admits as user-module
     // edges) resolve to the same dep so the importer's %init header calls
-    // theirs. Builtin and npm bare specifiers stay null (resolveProjectImport
-    // answers only inside the project) — EXCEPT opted-in --npm-static
+    // theirs. Builtin and npm bare specifiers stay null (the project-source
+    // resolver answers only inside the project) — EXCEPT opted-in --npm-static
     // packages, whose entries are program modules the header must init.
     const dep = isRelative
       ? resolveImport7(program, sf, spec)
@@ -2544,17 +2587,18 @@ export function npmStaticDepSf7(program: ts.Program, sf: ts.SourceFile, spec: st
   return program.getSourceFile(npm.typesFile) ?? null;
 }
 
-/** resolveProjectImport lifted to SourceFile answers: the program's file
- * for a `#alias`/self-name resolution, or null (unresolved, or resolved
- * outside the program — declaration files included; callers that admit
- * d.ts answers probe resolveProjectImport directly). */
+/** resolveProjectSourceImport lifted to SourceFile answers: the program's
+ * file for a `#alias`/self-name resolution INSIDE the project, or null
+ * (unresolved, resolved into an installed package, or resolved outside the
+ * program — declaration files included; callers that admit d.ts answers
+ * probe resolveProjectSourceImport directly). */
 function resolveProjectImportSf7(
   program: ts.Program,
   sf: ts.SourceFile,
   spec: string,
 ): ts.SourceFile | null {
   if (spec.startsWith("node:")) return null;
-  const p = resolveProjectImport(sf.fileName, spec);
+  const p = resolveProjectSourceImport(sf.fileName, spec);
   if (p === null) return null;
   const dep = program.getSourceFile(p) ?? null;
   return dep !== null && !dep.isDeclarationFile ? dep : null;

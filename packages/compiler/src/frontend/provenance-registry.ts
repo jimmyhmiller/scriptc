@@ -8,7 +8,7 @@
  * the published JavaScript. provenance.ts fills this registry before the
  * program loads; the pipeline consults it at three chokepoints:
  *
- *   - resolve.ts resolveProjectImport: a registered bare specifier answers
+ *   - resolve.ts's project-import resolver: a registered specifier answers
  *     its mapped source entry (preflight's user-module edges, the module
  *     order, and the CJS link check all ride that one resolver);
  *   - program.ts resolveNpmImport: a registered specifier is NOT an npm

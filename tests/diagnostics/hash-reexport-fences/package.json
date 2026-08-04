@@ -1,0 +1,9 @@
+{
+  "name": "hash-reexport-fences",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#pkg": "mathkit",
+    "#types": "./only-types.d.ts"
+  }
+}

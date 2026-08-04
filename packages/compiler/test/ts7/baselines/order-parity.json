@@ -5476,6 +5476,14 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2688-hash-reexport/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/2688-hash-reexport/src/lib.ts",
+    "<repo>/tests/corpus/2688-hash-reexport/reexport.ts",
+    "<repo>/tests/corpus/2688-hash-reexport/main.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"
@@ -6818,6 +6826,97 @@
     "<repo>/tests/diagnostics/generics.ts"
    ],
    "diags": []
+  },
+  "<repo>/tests/diagnostics/hash-reexport-fences/main.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/hash-reexport-fences/main.ts"
+   ],
+   "diags": [
+    {
+     "code": "SC0001",
+     "message": "Cannot find module '#gone' or its corresponding type declarations.",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/hash-reexport-fences/main.ts",
+      "start": 928,
+      "end": 935
+     }
+    },
+    {
+     "code": "SC0001",
+     "message": "Cannot find module '#' or its corresponding type declarations.",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/hash-reexport-fences/main.ts",
+      "start": 965,
+      "end": 968
+     }
+    },
+    {
+     "code": "SC1014",
+     "message": "re-exports from packages or builtin modules are not supported yet",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/hash-reexport-fences/main.ts",
+      "start": 798,
+      "end": 819
+     },
+     "milestone": "later",
+     "hint": "export declarations directly: export function f() {}"
+    },
+    {
+     "code": "SC1014",
+     "message": "re-exports from packages or builtin modules are not supported yet",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/hash-reexport-fences/main.ts",
+      "start": 820,
+      "end": 844
+     },
+     "milestone": "later",
+     "hint": "export declarations directly: export function f() {}"
+    },
+    {
+     "code": "SC1014",
+     "message": "re-exports from packages or builtin modules are not supported yet",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/hash-reexport-fences/main.ts",
+      "start": 845,
+      "end": 875
+     },
+     "milestone": "later",
+     "hint": "export declarations directly: export function f() {}"
+    },
+    {
+     "code": "SC1014",
+     "message": "re-exports from packages or builtin modules are not supported yet",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/hash-reexport-fences/main.ts",
+      "start": 876,
+      "end": 903
+     },
+     "milestone": "later",
+     "hint": "export declarations directly: export function f() {}"
+    },
+    {
+     "code": "SC1010",
+     "message": "the '#gone' re-export (no package.json imports-field entry maps it) is not supported yet",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/hash-reexport-fences/main.ts",
+      "start": 904,
+      "end": 936
+     },
+     "milestone": "M4",
+     "hint": "relative imports (./file, ../dir/file), package.json-mediated project imports (#alias via the imports field, self-name references via exports), installed npm packages (their code runs under --dynamic), and the built-in fs, fs/promises, path, os, url, crypto, zlib, child_process, net, http, tls, https, http2, dgram, dns, util, util/types, string_decoder, querystring, readline, events, stream, stream/promises, stream/consumers, buffer, assert, assert/strict, worker_threads, cluster, tty, async_hooks, timers, timers/promises, diagnostics_channel, perf_hooks, and module modules (bare or node:-prefixed) and node:test (node:-prefixed only, like in Node) are supported"
+    },
+    {
+     "code": "SC1010",
+     "message": "the '#' re-export (Node rejects the bare '#' specifier as invalid) is not supported yet",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/hash-reexport-fences/main.ts",
+      "start": 937,
+      "end": 969
+     },
+     "milestone": "M4",
+     "hint": "relative imports (./file, ../dir/file), package.json-mediated project imports (#alias via the imports field, self-name references via exports), installed npm packages (their code runs under --dynamic), and the built-in fs, fs/promises, path, os, url, crypto, zlib, child_process, net, http, tls, https, http2, dgram, dns, util, util/types, string_decoder, querystring, readline, events, stream, stream/promises, stream/consumers, buffer, assert, assert/strict, worker_threads, cluster, tty, async_hooks, timers, timers/promises, diagnostics_channel, perf_hooks, and module modules (bare or node:-prefixed) and node:test (node:-prefixed only, like in Node) are supported"
+    }
+   ]
   },
   "<repo>/tests/diagnostics/http2-module.ts": {
    "order": [

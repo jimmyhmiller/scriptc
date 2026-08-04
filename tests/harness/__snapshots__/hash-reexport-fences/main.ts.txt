@@ -1,0 +1,67 @@
+hash-reexport-fences/main.ts:12:1 - error SC1014: re-exports from packages or builtin modules are not supported yet
+
+  11 | // specifier name at all — those two, and only those two, are the crash.
+  12 | export * from "#pkg";
+     | ^~~~~~~~~~~~~~~~~~~~~
+  13 | export * from "mathkit";
+
+  hint: export declarations directly: export function f() {}
+
+hash-reexport-fences/main.ts:13:1 - error SC1014: re-exports from packages or builtin modules are not supported yet
+
+  12 | export * from "#pkg";
+  13 | export * from "mathkit";
+     | ^~~~~~~~~~~~~~~~~~~~~~~~
+  14 | export { origin } from "#pkg";
+
+  hint: export declarations directly: export function f() {}
+
+hash-reexport-fences/main.ts:14:1 - error SC1014: re-exports from packages or builtin modules are not supported yet
+
+  13 | export * from "mathkit";
+  14 | export { origin } from "#pkg";
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  15 | export { t } from "#types";
+
+  hint: export declarations directly: export function f() {}
+
+hash-reexport-fences/main.ts:15:1 - error SC1014: re-exports from packages or builtin modules are not supported yet
+
+  14 | export { origin } from "#pkg";
+  15 | export { t } from "#types";
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+  16 | export { missing } from "#gone";
+
+  hint: export declarations directly: export function f() {}
+
+hash-reexport-fences/main.ts:16:1 - error SC1010: the '#gone' re-export (no package.json imports-field entry maps it) is not supported yet
+
+  15 | export { t } from "#types";
+  16 | export { missing } from "#gone";
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  17 | export { alsoMissing } from "#";
+
+  hint: relative imports (./file, ../dir/file), package.json-mediated project imports (#alias via the imports field, self-name references via exports), installed npm packages (their code runs under --dynamic), and the built-in fs, fs/promises, path, os, url, crypto, zlib, child_process, net, http, tls, https, http2, dgram, dns, util, util/types, string_decoder, querystring, readline, events, stream, stream/promises, stream/consumers, buffer, assert, assert/strict, worker_threads, cluster, tty, async_hooks, timers, timers/promises, diagnostics_channel, perf_hooks, and module modules (bare or node:-prefixed) and node:test (node:-prefixed only, like in Node) are supported
+
+hash-reexport-fences/main.ts:16:25 - error SC0001: Cannot find module '#gone' or its corresponding type declarations.
+
+  15 | export { t } from "#types";
+  16 | export { missing } from "#gone";
+     |                         ^~~~~~~
+  17 | export { alsoMissing } from "#";
+
+hash-reexport-fences/main.ts:17:1 - error SC1010: the '#' re-export (Node rejects the bare '#' specifier as invalid) is not supported yet
+
+  16 | export { missing } from "#gone";
+  17 | export { alsoMissing } from "#";
+     | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  18 | 
+
+  hint: relative imports (./file, ../dir/file), package.json-mediated project imports (#alias via the imports field, self-name references via exports), installed npm packages (their code runs under --dynamic), and the built-in fs, fs/promises, path, os, url, crypto, zlib, child_process, net, http, tls, https, http2, dgram, dns, util, util/types, string_decoder, querystring, readline, events, stream, stream/promises, stream/consumers, buffer, assert, assert/strict, worker_threads, cluster, tty, async_hooks, timers, timers/promises, diagnostics_channel, perf_hooks, and module modules (bare or node:-prefixed) and node:test (node:-prefixed only, like in Node) are supported
+
+hash-reexport-fences/main.ts:17:29 - error SC0001: Cannot find module '#' or its corresponding type declarations.
+
+  16 | export { missing } from "#gone";
+  17 | export { alsoMissing } from "#";
+     |                             ^~~
+  18 | 
