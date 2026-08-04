@@ -4386,6 +4386,11 @@ ScrStr *scr_num_to_exponential(double x);
 ScrStr *scr_num_to_fixed0(double x);
 ScrStr *scr_num_to_fixed(double x, double fraction_digits);
 
+/* Number.prototype.toString(radix) for radix 2..36 — radix 10 and every
+ * non-finite value answer exactly what the plain f64 formatter does. A
+ * radix outside 2..36 throws RangeError, exactly Node. Returns +1. */
+ScrStr *scr_num_to_string_radix(double x, double radix);
+
 /* Object.is over two numbers — the spec's SameValue on doubles: NaN
  * equals NaN, +0 differs from -0, everything else is ==. Never throws. */
 bool scr_num_same_value(double a, double b);

@@ -5476,6 +5476,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2673-number-tostring-radix.ts": {
+   "order": [
+    "<repo>/tests/corpus/2673-number-tostring-radix.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"

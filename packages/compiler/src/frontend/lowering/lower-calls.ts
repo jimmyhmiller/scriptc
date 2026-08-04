@@ -4888,6 +4888,41 @@ const inliningPredicates = new Set<ts.Symbol>();
       if (operand.type.kind !== "f64" || digits.type.kind !== "f64") return null;
       return { kind: "libCall", fn: "num.toFixed", args: [operand, digits], type: STRING, loc };
     }
+    // `n.toString(radix)`: an EXPLICIT radix argument (the no-argument
+    // spelling is the plain toString above). The optional parameter also
+    // admits undefined, which the spec defaults to 10 — the same
+    // preserve-effects-then-default shape toFixed uses for its 0.
+    if (name === "toString" && recvKind === "f64" && call.arguments.length === 1) {
+      const operand = L.lowerExpr(recv);
+      let radix = L.lowerExpr(call.arguments[0]!);
+      const ten: IrExpr = { kind: "numLit", value: 10, type: F64, loc: radix.loc };
+      const defaultUnitRadix = (value: IrExpr): IrExpr =>
+        droppableStatic(value)
+          ? ten
+          : {
+              kind: "seqExpr",
+              stmts: [{ kind: "exprStmt", expr: value, loc: value.loc }],
+              result: ten,
+              type: F64,
+              loc: value.loc,
+            };
+      if (radix.type.kind === "undefinedT" || radix.type.kind === "void") {
+        radix = defaultUnitRadix(radix);
+      } else if (radix.type.kind === "union") {
+        const def = L.unions.get(radix.type.unionId);
+        if (def?.arms.every(isUnitType)) {
+          radix = defaultUnitRadix(radix);
+        } else if (
+          def?.arms.length === 2 &&
+          def.arms.some((arm) => arm.kind === "f64") &&
+          def.arms.some((arm) => arm.kind === "undefinedT")
+        ) {
+          radix = { kind: "nullish", left: radix, right: ten, type: F64, loc: radix.loc };
+        }
+      }
+      if (operand.type.kind !== "f64" || radix.type.kind !== "f64") return null;
+      return { kind: "libCall", fn: "num.toStringRadix", args: [operand, radix], type: STRING, loc };
+    }
     // Number.prototype.toLocaleString("en-US") — the spec makes it
     // NumberFormat(locale).format(this), so the en-US embedded formatter
     // answers exactly. The unlowered forms fence by NAME: no locale (the

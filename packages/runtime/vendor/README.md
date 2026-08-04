@@ -50,3 +50,31 @@ The stub builds lazily on the first flag-selected fetch cross compile into `.cac
 The TLS provider behind node:tls/node:https (see the design note atop packages/runtime/src/scr_tls.c for why mbedTLS over SecureTransport/BoringSSL/libtls). Only `include/` and `library/` are vendored (LICENSE beside them) — tests, docs, programs, scripts, and CMake machinery are not. No vendored file is modified and no custom config is applied (the stock `mbedtls_config.h` builds every `library/*.c` standalone with clang); to update, re-fetch the release tarball, copy the same two directories, and bump `MBEDTLS_VERSION` in packages/compiler/src/backend/cc.ts.
 
 The archive (libmbedtls.a) is built lazily on the first TLS-using compile into `.cache/mbedtls-<version>-<flavor>-<target>-<toolchain>/` next to this file — one flavor per lane (plain, asan), native platform/architecture or explicit cross target, and compiler environment/identity, the libqjs.a pattern. TLS-free binaries never compile or link any of this.
+
+## v8/
+
+- Project: https://github.com/v8/v8
+- Version: n/a — nothing is vendored but the notice; the ported routine has been
+  stable in V8 for over a decade (it is the same algorithm under its old name
+  `DoubleToRadixCString` and its current one `DoubleToRadixStringView`)
+- License: BSD-3-Clause (see v8/LICENSE)
+
+LICENSE ONLY — no V8 source file lives here and none is ever compiled. The
+notice is retained because one runtime function is a *source port* of V8 code:
+`scr_num_to_string_radix` in packages/runtime/src/scr_lib.c is a C
+transliteration of `DoubleToRadixStringView` from V8's
+`src/numbers/conversions.cc` (ECMA-262 Number::toString for radix 2..36 — the
+fraction by repeated multiplication against a half-ULP `delta`, then the
+integer part by repeated division into the other half of a 2200-char buffer,
+V8's `kDoubleToRadixMaxChars`). BSD-3 clause 1 requires source redistributions
+to retain the copyright notice, conditions, and disclaimer, so they are kept
+here and the function carries a provenance comment pointing at this directory.
+That obligation is the whole reason for this entry; the scriptc package license
+(Apache-2.0) is unchanged, exactly as for every other tree listed above.
+
+Deviations from upstream, all mechanical: V8's `base::Double(x).NextDouble()`
+becomes `nextafter(x, INFINITY)` and its `Exponent()` becomes the local
+`scr_dbl_exponent`; `Modulo` becomes `fmod`; the denormal-flush branch is
+dropped (scriptc never enables flush-to-zero); the radix range and the
+radix-10 / non-finite / zero cases are handled by the scriptc wrapper rather
+than by upstream's `CHECK`/`DCHECK` preconditions.

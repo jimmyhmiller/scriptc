@@ -3247,6 +3247,8 @@ export function emitExpr(E: CEmitter, e: IrExpr): Temp {
             return finish(`scr_num_to_fixed0(${arg(0)})`);
           case "num.toFixed":
             return finish(`scr_num_to_fixed(${arg(0)}, ${arg(1)})`);
+          case "num.toStringRadix":
+            return finish(`scr_num_to_string_radix(${arg(0)}, ${arg(1)})`);
           // Object.is over two numbers — SameValue on doubles. No throw.
           case "num.sameValue":
             return finish(`scr_num_same_value(${arg(0)}, ${arg(1)})`);
