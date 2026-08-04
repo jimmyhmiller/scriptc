@@ -8746,7 +8746,7 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       // 55), then the overflow map's live keys. Other receivers keep the
       // fence: fixed shapes want the literal folds above, and there is no
       // runtime key table to ask.
-      const rIn = lowerRuntimeKeyIn(L, expr, loc);
+      const rIn = lowerRuntimeKeyPresence(L, expr.left, expr.right, loc);
       if (rIn) return rIn;
       // A runtime key over a CHECKED-DYNAMIC receiver (`name in
       // agent.sockets` — both sides computed; the checker may type the
@@ -8962,16 +8962,39 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
    * chain: non-optional fields and accessor slots answer true, optional
    * slots answer their per-value tag test) and then the overflow map's
    * live keys. Null when the pair is outside that shape (the caller keeps
-   * its fence). */
-  function lowerRuntimeKeyIn(L: Lowerer, expr: ts.BinaryExpression, loc: SrcLoc): IrExpr | null {
-    if (L.mapTypeOf(L.typeOf(expr.left))?.kind !== "string") return null;
-    const recvT = L.mapTypeOf(L.typeOf(expr.right));
+   * its fence).
+   *
+   * Takes the key/receiver NODES rather than the binary expression so the
+   * `Object.hasOwn(o, k)` call form can reach it too — those two spellings
+   * differ only on the prototype chain, which a record has none of, so one
+   * helper answers both. `recvFirst` selects the source evaluation order:
+   * `k in o` evaluates the key first, `Object.hasOwn(o, k)` the object.
+   *
+   * The key must be STRING-typed: a number-keyed spelling (`Object.hasOwn(m,
+   * 1)`, `1 in m`) is outside this shape and the caller fences. That is the
+   * pre-existing `in` rule, kept as-is for both spellings. */
+  export function lowerRuntimeKeyPresence(
+    L: Lowerer,
+    keyNode: ts.Expression,
+    recvNode: ts.Expression,
+    loc: SrcLoc,
+    recvFirst = false,
+  ): IrExpr | null {
+    if (L.mapTypeOf(L.typeOf(keyNode))?.kind !== "string") return null;
+    const recvT = L.mapTypeOf(L.typeOf(recvNode));
     if (recvT?.kind !== "record") return null;
     const shape = L.shapes.get(recvT.shapeId);
     if (!shape?.indexValue || shape.tuple) return null;
-    const keyIr = L.lowerExprExpecting(expr.left, STRING);
-    const recv = L.lowerExprExpecting(expr.right, recvT);
-    const hkey = `haskey:${recvT.shapeId}`;
+    const keyIr = L.lowerExprExpecting(keyNode, STRING);
+    const recv = L.lowerExprExpecting(recvNode, recvT);
+    // Two ABI variants per shape, one per SOURCE evaluation order: `k in o`
+    // evaluates key-then-record, `Object.hasOwn(o, k)` record-then-key, and
+    // call arguments emit in array order. Giving the record-first direction
+    // its own (record, key) helper lets the arguments themselves carry the
+    // order, with no hidden locals to snapshot into — a snapshot written
+    // inside a LOOP CONDITION would register its release on the enclosing
+    // scope and leak one record and one string per iteration.
+    const hkey = `haskey:${recvFirst ? "rk" : "kr"}:${recvT.shapeId}`;
     let helper = L.widthHelpers.get(hkey);
     if (!helper) {
       helper = `%rec.haskey.${L.widthHelpers.size}`;
@@ -9033,10 +9056,15 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       );
       L.liftedFns.push({
         name: helper,
-        params: [
-          { localId: "k.0", name: "k", type: STRING },
-          { localId: "r.0", name: "r", type: recT },
-        ],
+        params: recvFirst
+          ? [
+              { localId: "r.0", name: "r", type: recT },
+              { localId: "k.0", name: "k", type: STRING },
+            ]
+          : [
+              { localId: "k.0", name: "k", type: STRING },
+              { localId: "r.0", name: "r", type: recT },
+            ],
         returnType: BOOL,
         locals: [
           { id: "k.0", name: "k", type: STRING, mutable: true },
@@ -9048,7 +9076,15 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
         loc,
       });
     }
-    return { kind: "call", callee: helper, args: [keyIr, recv], type: BOOL, loc };
+    // The argument list IS the evaluation order, matching the helper
+    // variant selected above.
+    return {
+      kind: "call",
+      callee: helper,
+      args: recvFirst ? [recv, keyIr] : [keyIr, recv],
+      type: BOOL,
+      loc,
+    };
   }
 
 /** A regex literal `/ab+c/gi` → regexLit (interned per (pattern, flags)

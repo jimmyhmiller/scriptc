@@ -17,7 +17,7 @@ import type { ScrDiagnostic } from "../../diagnostics/diagnostic.js";
 import { mixinFnShapeOf } from "./lower-mixins.js";
 import { bufEncoding, dynStringReceiver, lowerArrayFromCall, lowerDynArrayFilterCall, lowerDynArrayFlatMapCall, lowerGroupByStaticCall, lowerIteratorHelperCall, lowerObjectAssignIndexShape, lowerObjectFromEntriesCall, lowerObjectIterOverIndexShape, lowerRegexMethodCall, lowerStringMethodCall, lowerTupleReadMethodCall } from "./lower-containers.js";
 import { lowerChildStreamMethodCall, lowerCreateRequireCall, lowerDirentMethodCall, lowerPerfHooksCall, lowerProcStreamMethodCall, lowerReflectApplyCall, lowerWatcherMethodCall } from "./lower-builtins.js";
-import { droppableStatic, lowerPromiseAllTupleCall, lowerPromiseRejectCall, probeLower, templateRawTextOf } from "./lower-exprs.js";
+import { droppableStatic, lowerPromiseAllTupleCall, lowerPromiseRejectCall, lowerRuntimeKeyPresence, probeLower, templateRawTextOf } from "./lower-exprs.js";
 import { httpClientFnBindingOf, isStreamUndefCallExpr, lowerHttpClientFnCall } from "./lower-server.js";
 import { EMITTER_API_MEMBERS, exactInstanceClassOf, findGenericMethodOn, lowerClassGenericMethodCall, lowerStaticMethodCall, type ClassInfo } from "./lower-classes.js";
 import { emitterRooted, lowerEmitterMethodCall } from "./lower-emitter.js";
@@ -7293,8 +7293,9 @@ export function lowerPromiseMethodCall(L: Lowerer, call: ts.CallExpression,
     // fields answer by their runtime tag — the explicit-undefined-is-absent
     // stance: an omitted optional field holds the undefined arm and reads
     // as NOT own, exactly Node's absent key (an EXPLICIT `k: undefined`
-    // diverges — documented next to the child-env/JSON rule). Tuple,
-    // index-signature (overflow membership lives in the runtime map), and
+    // diverges — documented next to the child-env/JSON rule).
+    // Index-signature shapes answer through the runtime key-presence
+    // helper below, but only for STRING-typed keys. Tuple and
     // accessor-carrying shapes keep the SC2020 fence; non-record receivers
     // do too.
     if (member === "hasOwn" && call.arguments.length === 2 && !call.arguments.some((a) => ts.isSpreadElement(a))) {
@@ -7316,6 +7317,23 @@ export function lowerPromiseMethodCall(L: Lowerer, call: ts.CallExpression,
       }
       if (probed?.type.kind !== "record") return null;
       const shape = L.shapes.get(probed.type.shapeId);
+      // An INDEX-SIGNATURE record: its own-key set is the declared fields
+      // plus the overflow map's live entries — exactly what `k in r`
+      // answers here (a record has no prototype chain, so own-ness and
+      // membership coincide), so both spellings share one interned helper.
+      // The guard-table idiom this unblocks is scriptc's own `own()`:
+      //   Object.hasOwn(table, key) ? table[key] : undefined
+      // over a Record<string, T | undefined>.
+      // Only STRING-typed keys reach the helper — it is the same fence the
+      // `in` spelling has always had over these shapes, and a numeric key
+      // keeps the SC2020 refusal here (the fixed-shape walk below, which
+      // owns its own key expression, is the path that stringifies).
+      if (shape && shape.indexValue && !shape.tuple) {
+        // JS evaluates the OBJECT first, then the key.
+        const presence = lowerRuntimeKeyPresence(L, keyNode, recvNode, locOf(call), true);
+        if (presence) return presence;
+        return null;
+      }
       if (!shape || shape.tuple || shape.indexValue || shapeHasAccessorSlots(shape)) return null;
       const loc = locOf(call);
       const receiver = L.lowerExpr(recvNode);
