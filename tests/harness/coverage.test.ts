@@ -229,6 +229,28 @@ test("external host mappings take precedence over overlapping npm-static package
   expect(coverage.diagnostics.some((d) => d.code === "SC1010" && d.message.includes("'slash'"))).toBe(true);
 });
 
+// An --external-types mapping names a bare specifier, which carries no
+// version — so the overlap check has to compare PLAIN names. Keyed off the
+// whole selector it missed, and the request fell through to the resolution
+// story ("no installed copy matching 'slash@5.1.0'") instead of the reason
+// that actually decided it.
+test("external host mappings take precedence over version-qualified npm-static selectors", () => {
+  const root = fixture("external-types");
+  const entry = join(repoRoot, "tests/fixtures/npm-static/slash-cli.ts");
+  const { coverage } = analyze(entry, {
+    npmStatic: ["slash@5.1.0"],
+    externalTypes: { slash: join(root, "slash-host.d.ts") },
+  });
+  expect(coverage.preflightFailed).toBe(false);
+  expect(coverage.npmStatic).toEqual([
+    {
+      package: "slash@5.1.0",
+      status: "fallback",
+      detail: 'mapped as an external host module by --external-types ("slash")',
+    },
+  ]);
+});
+
 test("CLI accepts repeatable --external-types mappings for coverage", () => {
   const root = fixture("external-types");
   const scriptcCli = join(repoRoot, "packages/cli/src/main.ts");

@@ -57,9 +57,11 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import { rewriteBundlerCjsExports } from "./npm-static-rewrite.js";
-import { npmPackageNameOf, registerWorkspacePackage, workspacePackageOfPath } from "./shared.js";
+import { npmPackageNameOf, npmPackageVersionedNameOf, registerWorkspacePackage, workspacePackageOfPath } from "./shared.js";
 
 let activePackages: ReadonlySet<string> = new Set();
+let qualifiedActive = false;
+const seenPackages = new Set<string>();
 
 /** Offender records of the CURRENT load attempt: packages whose static
  * compilation the preflight had to refuse, with the first reason. The
@@ -72,10 +74,17 @@ const rewriteCache = new Map<string, string | null>();
 
 export function setNpmStaticPackages(packages: Iterable<string>): void {
   activePackages = new Set(packages);
+  qualifiedActive = false;
+  for (const selector of activePackages) {
+    if (npmStaticPackageName(selector) !== selector) qualifiedActive = true;
+  }
+  seenPackages.clear();
   offenders.clear();
   rewriteCache.clear();
   untypedPkgCache.clear();
   realpathProbed.clear();
+  installedIdCache.clear();
+  nearestCopyCache.clear();
 }
 
 export function npmStaticActive(): boolean {
@@ -90,6 +99,118 @@ export function isNpmStaticPackage(name: string | null): boolean {
   return name !== null && activePackages.has(name);
 }
 
+/** Plain package name named by an npm-static selector. */
+export function npmStaticPackageName(selector: string): string {
+  if (selector.startsWith("@")) {
+    const slash = selector.indexOf("/");
+    const at = selector.lastIndexOf("@");
+    return slash >= 0 && at > slash ? selector.slice(0, at) : selector;
+  }
+  const at = selector.lastIndexOf("@");
+  return at > 0 ? selector.slice(0, at) : selector;
+}
+
+/** Whether the active set holds any VERSION-QUALIFIED selector. Qualified
+ * matching costs an extra runtime-JS resolution probe per bare specifier
+ * (resolve.ts), so the plain-only sets pay nothing. */
+export function npmStaticHasQualifiedSelector(): boolean {
+  return qualifiedActive;
+}
+
+/** THE IDENTITY OF A COPY. A version-qualified selector names one installed
+ * copy by its package.json `name` and `version` — never by the directory it
+ * was installed into. The two differ whenever an `npm:pkg@ver` alias is in
+ * play (`"typescript5": "npm:typescript@5.9.3"` installs the package under
+ * the importer's nickname), and the directory name is exactly the identity
+ * path attribution CANNOT recover: a resolved file lives at the copy's
+ * realpath, which spells the package's real name. Keying both resolution
+ * and attribution off package.json is what makes the two agree, so an
+ * aliased copy is selected as `typescript@5.9.3` — the nickname spelling
+ * `typescript5@5.9.3` names no installed package and is refused (see
+ * npmStaticOffenders) rather than half-activating.
+ *
+ * Plain selectors are untouched by this: they keep naming the node_modules
+ * DIRECTORY, every version of it. */
+export function npmStaticQualifiedSelectorFor(installedId: string): string | null {
+  if (!activePackages.has(installedId)) return null;
+  seenPackages.add(installedId);
+  return installedId;
+}
+
+/** Per-load cache of installedIdOf: the shadow probes many files per copy. */
+const installedIdCache = new Map<string, string | null>();
+
+/** The installed copy's `name@version`, read from the package directory's
+ * own package.json — null when that document is missing, unreadable, or
+ * declares no name/version. */
+function installedIdOf(pkgDir: string): string | null {
+  const hit = installedIdCache.get(pkgDir);
+  if (hit !== undefined) return hit;
+  let id: string | null = null;
+  try {
+    const pkg = JSON.parse(readFileSync(`${pkgDir}/package.json`, "utf8")) as {
+      name?: unknown;
+      version?: unknown;
+    };
+    if (typeof pkg.name === "string" && pkg.name !== "" && typeof pkg.version === "string") {
+      id = `${pkg.name}@${pkg.version}`;
+    }
+  } catch {
+    id = null;
+  }
+  installedIdCache.set(pkgDir, id);
+  return id;
+}
+
+/** The QUALIFIED selector claiming the copy a node_modules path belongs to,
+ * or null. Plain selectors are decided by the caller against the directory
+ * name; this answers only the version-qualified spelling. */
+function installedQualifiedName(norm: string, packageName: string): string | null {
+  if (!qualifiedActive) return null;
+  const fromStore = npmPackageVersionedNameOf(norm);
+  if (fromStore !== null && activePackages.has(fromStore)) {
+    seenPackages.add(fromStore);
+    return fromStore;
+  }
+  // A store name that is NOT selected still leaves the package.json read
+  // below as a live route (a nested install inside another package's store
+  // dir carries its own version, and an alias directory's store name is the
+  // package's REAL name), so fall through rather than declining — declining
+  // here synthesizes a false "no installed copy" offender.
+  const marker = `/node_modules/${packageName}`;
+  const idx = norm.lastIndexOf(marker);
+  if (idx < 0) return null;
+  const id = installedIdOf(`${norm.slice(0, idx)}${marker}`);
+  return id === null ? null : npmStaticQualifiedSelectorFor(id);
+}
+
+/** Cache for nearestQualifiedCopy: the @types twin of one package is probed
+ * once per candidate extension per resolution step. */
+const nearestCopyCache = new Map<string, string | null>();
+
+/** The qualified selector claiming the copy of `plain` that a resolution
+ * starting at `startDir` would find — the NEAREST ancestor directory with a
+ * `node_modules/<plain>` entry. Null when no copy is installed along that
+ * walk, or when the nearest one is not the selected copy. */
+function nearestQualifiedCopy(startDir: string, plain: string): string | null {
+  const key = `${startDir}\u0000${plain}`;
+  const hit = nearestCopyCache.get(key);
+  if (hit !== undefined) return hit;
+  let answer: string | null = null;
+  for (let dir = startDir; ; ) {
+    const pkgDir = `${dir}/node_modules/${plain}`;
+    if (existsSync(`${pkgDir}/package.json`)) {
+      answer = installedQualifiedName(`${pkgDir}/package.json`, plain);
+      break;
+    }
+    const parent = dirname(dir).split("\\").join("/");
+    if (parent === dir) break;
+    dir = parent;
+  }
+  nearestCopyCache.set(key, answer);
+  return answer;
+}
+
 /** The opted-in package a path belongs to, or null. Attribution uses the
  * INNERMOST node_modules segment (a nested install is its own package);
  * paths with NO node_modules segment consult the workspace registry — an
@@ -101,9 +222,19 @@ export function isNpmStaticPackage(name: string | null): boolean {
  * them. */
 export function npmStaticPackageOfPath(path: string): string | null {
   const pkg = npmPackageNameOf(path);
-  if (pkg !== null) return activePackages.has(pkg) ? pkg : null;
+  if (pkg !== null) {
+    // The version-qualified spelling wins when the opt-in used it: two
+    // copies of one name (an `npm:pkg@ver` alias, or two dependents pinning
+    // different versions) are different packages, and only one is opted in.
+    const selected = installedQualifiedName(path.split("\\").join("/"), pkg);
+    return selected ?? (activePackages.has(pkg) ? pkg : null);
+  }
   const ws = workspacePackageOfPath(path.split("\\").join("/"));
-  return ws !== null && activePackages.has(ws) ? ws : null;
+  if (ws !== null && activePackages.has(ws)) {
+    seenPackages.add(ws);
+    return ws;
+  }
+  return null;
 }
 
 /** Records why a package cannot compile statically this attempt (first
@@ -113,7 +244,13 @@ export function reportNpmStaticOffender(pkg: string, reason: string): void {
 }
 
 export function npmStaticOffenders(): ReadonlyMap<string, string> {
-  return offenders;
+  const result = new Map(offenders);
+  for (const selector of activePackages) {
+    if (npmStaticPackageName(selector) !== selector && !seenPackages.has(selector)) {
+      result.set(selector, `no installed copy matching '${selector}' joined the type-checked program`);
+    }
+  }
+  return result;
 }
 
 /** The DefinitelyTyped name mangling ("@scope/pkg" → "scope__pkg") — the
@@ -149,12 +286,21 @@ function shadowTargetOf(path: string): { pkg: string; viaTypes: boolean } | null
   const idx = norm.lastIndexOf("/node_modules/");
   if (idx === -1) {
     const ws = workspacePackageOfPath(norm);
-    return ws !== null && activePackages.has(ws) ? { pkg: ws, viaTypes: false } : null;
+    if (ws !== null && activePackages.has(ws)) {
+      seenPackages.add(ws);
+      return { pkg: ws, viaTypes: false };
+    }
+    return null;
   }
   const rest = norm.slice(idx + "/node_modules/".length);
   const parts = rest.split("/");
   const first = parts[0] ?? "";
   const dirName = first.startsWith("@") ? `${first}/${parts[1] ?? ""}` : first;
+  const qualified = installedQualifiedName(norm, dirName);
+  if (qualified !== null) {
+    registerWorkspaceRealpath(qualified, `${norm.slice(0, idx)}/node_modules/${dirName}`);
+    return { pkg: qualified, viaTypes: false };
+  }
   if (activePackages.has(dirName)) {
     /* An opted-in package first seen through a node_modules path may be a
      * WORKSPACE SYMLINK whose realpath escapes node_modules — and the
@@ -168,8 +314,22 @@ function shadowTargetOf(path: string): { pkg: string; viaTypes: boolean } | null
   }
   if (first === "@types") {
     const mangled = parts[1] ?? "";
-    for (const pkg of activePackages) {
-      if (mangledTypesName(pkg) === mangled) return { pkg, viaTypes: true };
+    for (const selector of activePackages) {
+      const plain = npmStaticPackageName(selector);
+      if (mangledTypesName(plain) !== mangled) continue;
+      // A PLAIN selector claims every copy of the name, so its @types twin
+      // hides wherever it sits.
+      if (plain === selector) return { pkg: selector, viaTypes: true };
+      // A QUALIFIED selector claims ONE copy, and hiding the twin whole
+      // would strip the declarations the OTHER copies resolve through —
+      // those copies were never opted in, and the promise is that they keep
+      // today's types-first behaviour exactly. Hide the twin only where
+      // resolution would pair it with the selected copy: the nearest
+      // `node_modules/<pkg>` reachable from this twin's own realm is the
+      // one a lookup landing here would also find.
+      if (nearestQualifiedCopy(norm.slice(0, idx), plain) === selector) {
+        return { pkg: selector, viaTypes: true };
+      }
     }
   }
   return null;

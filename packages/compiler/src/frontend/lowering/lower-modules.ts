@@ -6,7 +6,8 @@ import * as ts from "../ts7/adapter.js";
 import type { Lowerer } from "./lowerer.js";
 import { dirname as dirnamePath, resolve as resolvePath } from "node:path";
 import { NpmGraphBuilder, packageNameOfPath, probeNodeImportRefusal, probeNodeRequireRefusal } from "../npm.js";
-import { isNpmStaticPackage } from "../npm-static.js";
+import { isNpmStaticPackage, npmStaticPackageOfPath } from "../npm-static.js";
+import { resolveBareModule } from "../resolve.js";
 import { isJsSourceFileName, isRelativeSpecifier } from "../shared.js";
 import { canonicalBuiltinModule, cjsExportAssignmentOf, cjsExportDiscardReason, isCjsJsFile, isJsSourceFile, isRequireStatement, locOf, makeCycleAdmission, orderedImportsOf, resolveImport, resolveNpmImport } from "../program.js";
 import type { CycleEdge } from "../program.js";
@@ -283,15 +284,15 @@ export interface FileParts {
         // specifier (previously it lowered to NOTHING: not an npm import,
         // and node_modules files never lower as program modules — the
         // import silently dropped).
-        const relPkg =
-          npm === null && isRelativeSpecifier(spec)
-            ? packageNameOfPath(resolvePath(dirnamePath(fp.sf.fileName), spec))
-            : null;
+        const relPath = npm === null && isRelativeSpecifier(spec)
+          ? resolvePath(dirnamePath(fp.sf.fileName), spec)
+          : null;
+        const relPkg = relPath === null ? null : packageNameOfPath(relPath);
         const relIsJs =
           relPkg !== null && !/\.(ts|tsx|mts|cts)$/.test(spec);
         // A relative import INTO an opted-in --npm-static package is the
         // program-module path too (preflight resolved the file edge).
-        if (relIsJs && isNpmStaticPackage(relPkg)) continue;
+        if (relIsJs && relPath !== null && npmStaticPackageOfPath(relPath) !== null) continue;
         if (!npm && !relIsJs) continue;
         // An edge Node's RUNTIME resolution refuses at startup (types
         // resolved, but the exports target ships no JS — the types-only
@@ -467,11 +468,19 @@ export interface FileParts {
           !spec.startsWith("#") &&
           probeNodeRequireRefusal(cr.baseFile.fileName, spec) === null
         ) {
+          const mapKey = `${cr.baseFile.fileName}\u0000${spec}`;
+          // As in lower-builtins: resolution answers the ACTIVE spelling
+          // (so a version-qualified opt-in is recognized), and an
+          // unresolvable subpath falls back to the plain name rather than
+          // dropping a plain selector's exclusion.
           const pkgName = spec.startsWith("@")
             ? spec.split("/").slice(0, 2).join("/")
             : spec.split("/")[0]!;
-          const mapKey = `${cr.baseFile.fileName}\u0000${spec}`;
-          if (!L.createRequireImports.has(mapKey) && !isNpmStaticPackage(pkgName)) {
+          const staticResolution = resolveBareModule(cr.baseFile.fileName, spec);
+          if (
+            !L.createRequireImports.has(mapKey) &&
+            !isNpmStaticPackage(staticResolution?.packageName ?? pkgName)
+          ) {
             const before = builder.errors.length;
             const entryKey = builder.addRequire(cr.baseFile.fileName, spec);
             for (const err of builder.errors.slice(before)) {

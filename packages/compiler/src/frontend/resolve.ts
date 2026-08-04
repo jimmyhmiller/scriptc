@@ -16,7 +16,7 @@
 
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { isNpmStaticPackage, npmStaticPackageOfPath, npmStaticTransformPkgJson } from "./npm-static.js";
+import { isNpmStaticPackage, npmStaticHasQualifiedSelector, npmStaticPackageOfPath, npmStaticQualifiedSelectorFor, npmStaticTransformPkgJson } from "./npm-static.js";
 import { provenanceEntryFor } from "./provenance-registry.js";
 
 function isFile(path: string): boolean {
@@ -644,6 +644,19 @@ export interface BareResolution {
    * carries no node_modules segment, and callers must not read that as
    * "not an npm package". */
   workspaceDir?: string;
+  /** `name@version` from the package.json of the node_modules package
+   * DIRECTORY the answer came from — the installed copy's identity, which
+   * `packageName`/`version` do not always carry:
+   *   - a SUBPATH answered through a nested package.json takes its
+   *     packageId from that document (5.9.3's rule), and those usually
+   *     declare neither field, so `version` is undefined;
+   *   - an `npm:pkg@ver` ALIAS directory is named for the importer's
+   *     nickname, while the copy inside is the real package.
+   * Version-qualified --npm-static selectors match on exactly this, so they
+   * agree with the path-keyed attribution in npm-static.ts (which reads the
+   * same package.json). Absent when the answer came from no package
+   * directory, or its package.json declares no name/version. */
+  installedId?: string;
 }
 
 /** Package name prefix of a bare specifier ("@scope/pkg/sub" → "@scope/pkg",
@@ -681,6 +694,21 @@ export function resolveBareModule(
   mode?: "js-only",
 ): BareResolution | null {
   const pkgName = packagePrefixOf(specifier);
+  // A version-qualified selector names an installed COPY, which only the
+  // resolved package.json spells (feeding `pkg@version` to node_modules
+  // lookup would search for a directory with that literal name, and the
+  // import spelling can be an `npm:pkg@ver` alias nickname that names no
+  // package at all). So resolve the ordinary way first, in the runtime-JS
+  // posture the opt-in would use, and match the answer's installedId — the
+  // identity npm-static.ts's path attribution reads from the same document,
+  // so a match here means both worlds claim the same files. A nonmatching
+  // installed copy simply follows the normal types-first path.
+  if (mode !== "js-only" && !isNpmStaticPackage(pkgName) && npmStaticHasQualifiedSelector()) {
+    const probe = resolveBareModule(fromFile, specifier, "js-only");
+    const selected =
+      probe?.installedId === undefined ? null : npmStaticQualifiedSelectorFor(probe.installedId);
+    if (probe !== null && selected !== null) return { ...probe, packageName: selected };
+  }
   const rest = specifier.slice(pkgName.length).replace(/^\//, "");
   const subpath = rest === "" ? "." : `./${rest}`;
   // An opted-in --npm-static package resolves to its RUNTIME JS: the js
@@ -690,6 +718,17 @@ export function resolveBareModule(
   const conditions = npmStatic ? JS_ONLY_CONDITIONS : EXPORT_CONDITIONS;
 
   const inPackage = (nmPkgDir: string, name: string, pass: NmPass): BareResolution | null => {
+    const rawPkg = pkgJsonOf(nmPkgDir);
+    // The installed copy's identity (see BareResolution.installedId): read
+    // from the package DIRECTORY's own document, before any nested
+    // package.json narrows the answer and regardless of what the directory
+    // is named.
+    const installedId =
+      typeof rawPkg?.name === "string" && rawPkg.name !== "" && typeof rawPkg.version === "string"
+        ? `${rawPkg.name}@${rawPkg.version}`
+        : null;
+    const withId = (r: BareResolution | null): BareResolution | null =>
+      r === null || installedId === null ? r : { ...r, installedId };
     // A workspace link: the answer's realpath escaped node_modules, so the
     // package directory is a symlink into the project. Stamp the realpath'd
     // package root so callers can classify (and register) the package.
@@ -712,7 +751,6 @@ export function resolveBareModule(
       // program author's own workspace code.
       return member !== null && !isNodeModulesPath(member) ? { ...r, workspaceDir: member } : r;
     };
-    const rawPkg = pkgJsonOf(nmPkgDir);
     // The opted-in exports lookup runs over the SAME transformed document
     // the tsgo host serves (types stripped, import:=require) — the two
     // resolvers must answer one file. Cloned per lookup; never cached, so
@@ -729,7 +767,7 @@ export function resolveBareModule(
       const target = resolveExportsTypes(pkg.exports, subpath, conditions);
       if (target !== null) {
         const file = loadTargetInPass(nmPkgDir, target, pass);
-        if (file) return withWorkspace(packageAnswer(nmPkgDir, name, file));
+        if (file) return withId(withWorkspace(packageAnswer(nmPkgDir, name, file)));
       }
       return null;
     }
@@ -740,7 +778,7 @@ export function resolveBareModule(
     // THAT package.json — its (usually absent) version, not the root's.
     const subDir = subpath === "." ? null : join(nmPkgDir, rest);
     const answerDir = subDir !== null && isDirectory(subDir) && pkgJsonOf(subDir) ? subDir : nmPkgDir;
-    return withWorkspace(packageAnswer(answerDir, name, file));
+    return withId(withWorkspace(packageAnswer(answerDir, name, file)));
   };
 
   const passOnce = (pass: NmPass): BareResolution | null => {

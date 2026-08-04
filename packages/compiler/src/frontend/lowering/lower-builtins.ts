@@ -12,6 +12,7 @@ import { canonicalBuiltinModule, isJsSourceFile, locOf, requireSpecOf } from "..
 import { isRelativeSpecifier } from "../shared.js";
 import { probeNodeRequireRefusal } from "../npm.js";
 import { isNpmStaticPackage } from "../npm-static.js";
+import { resolveBareModule } from "../resolve.js";
 import { invalidJsonModuleDiag, requiresDynamicImportDiag } from "../../diagnostics/diagnostic.js";
 import {
   BuiltinModuleFn,
@@ -370,7 +371,12 @@ import { BOOL, BYTES_U8, CHILD_T, CHILDSTREAM_T, DYN, F64, FSWATCHER_T, PROCSTRE
     const pkgName = spec.startsWith("@")
       ? spec.split("/").slice(0, 2).join("/")
       : spec.split("/")[0]!;
-    if (isNpmStaticPackage(pkgName)) {
+    // Resolution answers the selector's ACTIVE spelling, which is how a
+    // version-qualified opt-in is recognized. Where it cannot resolve (a
+    // subpath absent from the package's exports), fall back to the plain
+    // name so a plain selector keeps the refusal it always had.
+    const staticResolution = resolveBareModule(cr.baseFile.fileName, spec);
+    if (isNpmStaticPackage(staticResolution?.packageName ?? pkgName)) {
       L.noLowering(
         `createRequire's require of the --npm-static package '${pkgName}'`,
         call,

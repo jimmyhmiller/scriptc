@@ -25,7 +25,7 @@ import { moduleLibAsyncSurface, moduleLibNondeterministicSurface, moduleEmbedsBu
 import { serializeModule } from "./ir/serialize.js";
 import { validateModule } from "./ir/validate.js";
 import { canonicalBuiltinModule, checkPreflight, isNodeTypesPath, loadProgram, locOf, requiresOf, resolveNpmImport, type LoadResult } from "./frontend/program.js";
-import { npmStaticIneligibleReason, npmStaticOffenders, npmStaticPackageOfPath } from "./frontend/npm-static.js";
+import { npmStaticIneligibleReason, npmStaticOffenders, npmStaticPackageName, npmStaticPackageOfPath } from "./frontend/npm-static.js";
 import { provenanceSources } from "./frontend/provenance-registry.js";
 import { resolveBareModule } from "./frontend/resolve.js";
 import { isJsSourceFileName, isRelativeSpecifier } from "./frontend/shared.js";
@@ -435,7 +435,13 @@ function runFrontend(
       externalSpecifiersByPackage.set(pkg, specs);
     }
     requested = requested.filter((pkg) => {
-      const specs = externalSpecifiersByPackage.get(pkg);
+      // An --external-types mapping names a bare SPECIFIER, which carries
+      // no version — so a version-qualified selector overlaps it under its
+      // plain name. Looking up the whole selector would miss the overlap
+      // and let the request fall through to "no installed copy matching",
+      // hiding the real reason (external hosts win) behind a resolution
+      // story that never ran.
+      const specs = externalSpecifiersByPackage.get(npmStaticPackageName(pkg));
       if (specs === undefined) return true;
       statuses.push({
         package: pkg,
