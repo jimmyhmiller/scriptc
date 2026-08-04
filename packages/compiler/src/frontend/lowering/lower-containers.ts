@@ -666,7 +666,7 @@ function lowerOptionalDefaultArg(
     access: ts.PropertyAccessExpression,): IrExpr | null {
     if (L.chainBlocked(access, call)) return null;
     const name = access.name.text;
-    if (name !== "slice" && name !== "map") return null;
+    if (name !== "slice" && name !== "map" && name !== "flatMap") return null;
     if (!L.isStdlibMember(access)) return null;
     const receiverIr = L.mapTypeOf(L.typeOf(access.expression));
     if (receiverIr?.kind !== "record") return null;
@@ -719,6 +719,13 @@ function lowerOptionalDefaultArg(
         if (args[i]!.type.kind !== "f64") L.badType(call.arguments[i]!, L.typeOf(call.arguments[i]!));
       }
       return { kind: "arrIntrinsic", method: "slice", receiver: snapshot, args, type: arrayOf(snapshotElem), loc };
+    }
+    if (name === "flatMap") {
+      // The read-only array methods never write, so the positions snapshot
+      // into a fresh array and the ordinary array machinery runs over it —
+      // slice and map already did this. Reuse lowerArrayFlatMapCall against
+      // the snapshot rather than duplicating its array-arm fence.
+      return lowerArrayFlatMapCall(L, call, access, snapshotElem, snapshot);
     }
     // map
     if (call.arguments.length !== 1) {
@@ -1251,9 +1258,12 @@ function lowerOptionalDefaultArg(
    * — fenced. */
   export function lowerArrayFlatMapCall(L: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,
-    elem: IrType,): IrExpr {
+    elem: IrType,
+    /** The tuple path passes its positional snapshot: the receiver is
+     * already a fresh array, so it must not be lowered a second time. */
+    receiverOverride?: IrExpr,): IrExpr {
     const loc = locOf(call);
-    const receiver = L.lowerExpr(access.expression);
+    const receiver = receiverOverride ?? L.lowerExpr(access.expression);
     const arrT = arrayOf(elem);
     const argNode = call.arguments[0];
     if (!argNode) L.unsupported("SC1090", call, "this call form"); // tsc-guarded
