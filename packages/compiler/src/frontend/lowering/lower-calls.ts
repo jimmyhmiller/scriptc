@@ -6199,7 +6199,18 @@ export function lowerPromiseMethodCall(L: Lowerer, call: ts.CallExpression,
         if (ts.isBlock(hb)) {
           catchBody = L.lowerStmts(hb.statements);
         } else if (R.kind === "void") {
-          catchBody = [{ kind: "exprStmt", expr: L.lowerExpr(hb), loc: locOf(hb) }];
+          // A void handler's bare-expression body runs for its EFFECTS and
+          // its value is discarded — exactly statement position, so it
+          // lowers through the statement path (as the general void arrow
+          // body already does). That path owns discarding: it drops a bare
+          // unit literal (the rejection-swallow `(e) => undefined`, whose
+          // lowering is a bare unitLit that no exprStmt may hold — SC9001),
+          // and it recurses through the shapes that merely END in one —
+          // `(e) => (log(e), undefined)` runs the log and drops the
+          // undefined, `void e` evaluates its operand. Value-position
+          // fences (a conditional yielding undefined on both arms, say)
+          // stay fences: the statement path falls through to lowerExpr.
+          catchBody = [L.lowerExprStatement(hb)];
         } else {
           // Bare-expression handler: `(e) => v` (promise results flatten
           // through the async-return path, like any `return v`).
