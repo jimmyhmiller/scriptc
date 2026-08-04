@@ -446,8 +446,34 @@ export function resolveCc(
     }
     return { argv: ["clang"], target: null, ...hostArgs };
   }
+  // An explicit binary: SCRIPTC_CC=/usr/bin/clang names the compiler instead
+  // of leaving it to PATH. It must be ABSOLUTE — the vendored-object builds
+  // run their compiles with cwd set to a temp build dir, so a relative path
+  // would work for a plain program and mysteriously ENOENT the moment the
+  // build needed regex or zlib objects. Same no-sysroots rule as bare clang.
+  const explicitPath = hostPlatform === "win32" ? cc.includes("\\") || cc.includes("/") : cc.includes("/");
+  if (explicitPath) {
+    // win32.isAbsolute is NOT the test we want: it accepts DRIVE-RELATIVE
+    // paths ("\bin\cc.exe"), which resolve against the CURRENT drive and so
+    // still depend on the cwd — exactly the failure this guard exists to
+    // stop, since vendored-object builds run from a temp dir that can sit
+    // on another drive. Demand a drive-qualified path or a UNC share.
+    const absolute =
+      hostPlatform === "win32"
+        ? /^[A-Za-z]:[\\/]/.test(cc) || /^[\\/]{2}[^\\/]/.test(cc)
+        : isAbsolute(cc);
+    if (!absolute) {
+      throw new Error(`SCRIPTC_CC='${cc}' must be an absolute path (vendored builds compile from a temp cwd).`);
+    }
+    if (target !== "") {
+      throw new Error(
+        `SCRIPTC_TARGET=${target} requires SCRIPTC_CC=zigcc — a named clang has no cross-target sysroots.`,
+      );
+    }
+    return { argv: [cc], target: null, ...hostArgs };
+  }
   if (cc !== "zigcc") {
-    throw new Error(`unknown SCRIPTC_CC '${cc}' (supported: clang, zigcc)`);
+    throw new Error(`unknown SCRIPTC_CC '${cc}' (supported: clang, zigcc, or a path to a compiler)`);
   }
   if (target === "") return { argv: ["zig", "cc"], target: null, ...hostArgs };
   const linux = target.includes("linux");
@@ -509,6 +535,43 @@ export function vendorCacheTargetFlavor(
   return driver.target === null ? `native-${hostPlatform}-${hostArch}` : driver.target;
 }
 
+/** The DRIVER half of a vendor cache directory name. Bare clang is the
+ * unmarked default; `zig cc` and an explicitly NAMED compiler binary each
+ * get their own marker, so a directory never advertises a compiler that
+ * did not build the objects inside it. The build-identity digest already
+ * keeps the caches apart — this only keeps the readable name honest. */
+export function vendorCacheDriverFlavor(driver: Pick<CcDriver, "argv">): string {
+  if (driver.argv.length === 1 && driver.argv[0] === "clang") return "";
+  return driver.argv[0] === "zig" ? "-zigcc" : "-named";
+}
+
+/** True when SCRIPTC_CC NAMED a compiler binary, so the host vendored recipes
+ * must run their own compiles through it instead of the bare-PATH clang they
+ * historically hardcoded — the program links those objects, and mixing two
+ * compilers' output (incompatible targets, half-instrumented archives) is
+ * exactly what naming a compiler was meant to avoid.
+ *
+ * `zig cc` is deliberately EXCLUDED: it is two argv words, a shape neither
+ * CMAKE_C_COMPILER nor these single-command recipes can express, and its
+ * existing split already stands — host-native vendored builds use plain
+ * clang, cross builds go down the no-CMake path where the full argv is
+ * spread by hand. Cross drivers are excluded for the same reason. */
+export function namedCompilerBinary(driver: Pick<CcDriver, "argv" | "target">): boolean {
+  return driver.target === null && driver.argv.length === 1 && driver.argv[0] !== "clang";
+}
+
+/** The driver marker for the vendor caches whose host recipe falls BACK to
+ * bare clang (the engine archive, the TLS archive), as opposed to the object
+ * caches that always spread the driver argv. Only a named binary changes who
+ * builds these, so a host `zig cc` build stays unmarked — its archive really
+ * was produced by clang. Like vendorCacheDriverFlavor this only keeps the
+ * readable directory name honest; the build-identity digest already separates
+ * the caches, since it fingerprints driver.argv[0] alongside clang/cc/ar/
+ * ranlib/cmake. */
+function vendorNativeRecipeFlavor(driver: Pick<CcDriver, "argv" | "target">): string {
+  return namedCompilerBinary(driver) ? "-named" : "";
+}
+
 /** Vendor prerequisites live outside the content-addressed build root, so
  * their directory name must carry the same environment and resolved compiler
  * identity as the artifacts that consume them. The short digest keeps the
@@ -556,13 +619,25 @@ async function currentVendorCacheBuildIdentity(
   return vendorCacheBuildIdentity(environmentFingerprint, identities.join("\x1f"));
 }
 
+function engineArchiveFlavor(
+  sanitize: boolean,
+  driver: Pick<CcDriver, "argv" | "target">,
+  buildIdentity: string,
+): string {
+  return (
+    (sanitize ? "asan" : "plain") +
+    vendorNativeRecipeFlavor(driver) +
+    `-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`
+  );
+}
+
 function engineArchivePath(
   sanitize: boolean,
   driver: CcDriver,
   buildIdentity: string,
   cacheRoot: string = vendorBuildCacheRoot(),
 ): string {
-  const flavor = `${sanitize ? "asan" : "plain"}-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`;
+  const flavor = engineArchiveFlavor(sanitize, driver, buildIdentity);
   return join(cacheRoot, `${QJS_COMMIT.slice(0, 12)}-${flavor}`, "libqjs.a");
 }
 
@@ -602,6 +677,37 @@ async function installArtifact(
   }
 }
 
+/** The CMake configure argv for the HOST engine archive. Extracted from
+ * ensureEngineArchive so the compiler selection can be pinned by a unit test:
+ * an actual --dynamic engine build is a ~10s CMake configure-plus-compile,
+ * far too slow to spend on asserting an argv.
+ *
+ * CMake resolves its C compiler from PATH (`cc`) unless told otherwise, so
+ * without CMAKE_C_COMPILER a `SCRIPTC_CC=/abs/path/cc --dynamic` build would
+ * compile the program and runtime with the named binary and libqjs.a with
+ * whatever happened to be on PATH — a hard failure when nothing is, and a
+ * silent target/instrumentation mismatch when something wrong is. Only a
+ * named binary is passed: bare clang keeps the exact historical recipe, and
+ * host `zig cc` cannot be spelled as a single CMAKE_C_COMPILER word (its
+ * cross builds never reach CMake at all). */
+export function engineConfigureArgs(
+  sanitize: boolean,
+  driver: Pick<CcDriver, "argv" | "target">,
+  vendor: string,
+  buildDir: string,
+): string[] {
+  return [
+    "-S", vendor,
+    "-B", buildDir,
+    ...(sanitize
+      ? ["-DCMAKE_BUILD_TYPE=Debug", "-DQJS_ENABLE_ASAN=ON"]
+      : ["-DCMAKE_BUILD_TYPE=MinSizeRel"]),
+    "-DQJS_BUILD_EXAMPLES=OFF",
+    "-DQJS_ENABLE_INSTALL=OFF",
+    ...(namedCompilerBinary(driver) ? [`-DCMAKE_C_COMPILER=${driver.argv[0]}`] : []),
+  ];
+}
+
 /** The engine archive for one flavor, built lazily on the first --dynamic
  * compile (~10s) and cached under vendor/.cache/<commit>-<flavor>-<target>-<toolchain>/ — unlike
  * the runtime's own sources (recompiled every build, ~100ms), the engine is
@@ -619,14 +725,16 @@ async function installArtifact(
  * mbedTLS recipe): the qjs library target is just four TUs
  * (QJS_ENGINE_SOURCES) compiled with `zig cc -target <triple>` under the
  * same flags CMake's MinSizeRel/Debug+ASan configurations apply, packed
- * with `zig ar`. Host builds keep the exact historical CMake recipe. */
+ * with `zig ar`. Host builds keep the exact historical CMake recipe, except
+ * that a NAMED SCRIPTC_CC binary is handed to CMake as CMAKE_C_COMPILER —
+ * see engineConfigureArgs. */
 async function ensureEngineArchive(
   sanitize: boolean,
   driver: CcDriver,
   buildIdentity: string,
   cacheRoot: string = vendorBuildCacheRoot(),
 ): Promise<string> {
-  const flavor = `${sanitize ? "asan" : "plain"}-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`;
+  const flavor = engineArchiveFlavor(sanitize, driver, buildIdentity);
   const vendor = vendorEngineDir();
   const archive = engineArchivePath(sanitize, driver, buildIdentity, cacheRoot);
   const cacheDir = dirname(archive);
@@ -637,15 +745,7 @@ async function ensureEngineArchive(
   const buildDir = await mkdtemp(join(cacheRoot, `build-${flavor}-`));
   const stageDir = `${buildDir}.stage`;
   try {
-    const configureArgs = [
-      "-S", vendor,
-      "-B", buildDir,
-      ...(sanitize
-        ? ["-DCMAKE_BUILD_TYPE=Debug", "-DQJS_ENABLE_ASAN=ON"]
-        : ["-DCMAKE_BUILD_TYPE=MinSizeRel"]),
-      "-DQJS_BUILD_EXAMPLES=OFF",
-      "-DQJS_ENABLE_INSTALL=OFF",
-    ];
+    const configureArgs = engineConfigureArgs(sanitize, driver, vendor, buildDir);
     try {
       await execFileAsync("cmake", configureArgs);
     } catch (err) {
@@ -754,7 +854,7 @@ function lreObjectPaths(
 ): string[] {
   const flavor =
     (sanitize ? "asan" : "plain") +
-    (driver.argv.length === 1 && driver.argv[0] === "clang" ? "" : "-zigcc") +
+    vendorCacheDriverFlavor(driver) +
     `-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`;
   const cacheDir = join(cacheRoot, `${QJS_COMMIT.slice(0, 12)}-lre-${flavor}`);
   return LRE_SOURCES.map((f) => join(cacheDir, f.replace(/\.c$/, ".o")));
@@ -783,7 +883,7 @@ async function ensureLreObjects(
   // arm64 and Rosetta processes never exchange Mach-O objects.
   const flavor =
     (sanitize ? "asan" : "plain") +
-    (driver.argv.length === 1 && driver.argv[0] === "clang" ? "" : "-zigcc") +
+    vendorCacheDriverFlavor(driver) +
     `-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`;
   const vendor = vendorEngineDir();
   const objects = lreObjectPaths(sanitize, driver, buildIdentity, cacheRoot);
@@ -839,7 +939,7 @@ function zlibObjectPaths(
 ): string[] {
   const flavor =
     (sanitize ? "asan" : "plain") +
-    (driver.argv.length === 1 && driver.argv[0] === "clang" ? "" : "-zigcc") +
+    vendorCacheDriverFlavor(driver) +
     `-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`;
   const cacheDir = join(cacheRoot, `zlib-${ZLIB_VERSION}-${flavor}`);
   return ZLIB_SOURCES.map((f) => join(cacheDir, f.replace(/\.c$/, ".o")));
@@ -862,7 +962,7 @@ async function ensureZlibObjects(
 ): Promise<string[]> {
   const flavor =
     (sanitize ? "asan" : "plain") +
-    (driver.argv.length === 1 && driver.argv[0] === "clang" ? "" : "-zigcc") +
+    vendorCacheDriverFlavor(driver) +
     `-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`;
   const vendor = vendorZlibDir();
   const objects = zlibObjectPaths(sanitize, driver, buildIdentity, cacheRoot);
@@ -974,13 +1074,25 @@ function vendorTlsDir(): string {
   return join(runtimeSrcDir(), "..", "vendor", "mbedtls");
 }
 
+function tlsArchiveFlavor(
+  sanitize: boolean,
+  driver: Pick<CcDriver, "argv" | "target">,
+  buildIdentity: string,
+): string {
+  return (
+    (sanitize ? "asan" : "plain") +
+    vendorNativeRecipeFlavor(driver) +
+    `-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`
+  );
+}
+
 function tlsArchivePath(
   sanitize: boolean,
   driver: CcDriver,
   buildIdentity: string,
   cacheRoot: string = vendorBuildCacheRoot(),
 ): string {
-  const flavor = `${sanitize ? "asan" : "plain"}-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`;
+  const flavor = tlsArchiveFlavor(sanitize, driver, buildIdentity);
   return join(cacheRoot, `mbedtls-${MBEDTLS_VERSION}-${flavor}`, "libmbedtls.a");
 }
 
@@ -1005,8 +1117,13 @@ async function ensureTlsArchive(
   buildIdentity: string,
   cacheRoot: string = vendorBuildCacheRoot(),
 ): Promise<string> {
-  const flavor = `${sanitize ? "asan" : "plain"}-${vendorCacheTargetFlavor(driver)}-${buildIdentity}`;
-  const compileArgv = driver.target !== null ? driver.argv : ["clang"];
+  const flavor = tlsArchiveFlavor(sanitize, driver, buildIdentity);
+  // A NAMED compiler binary has to build the vendored objects too — the
+  // program links them, and mixing a PATH clang's output with another
+  // compiler's is the mismatch that naming a compiler was meant to avoid.
+  // zigcc keeps its existing split: host-native vendored builds use plain
+  // clang, cross builds use `zig cc` (which owns the sysroots).
+  const compileArgv = driver.target !== null || namedCompilerBinary(driver) ? driver.argv : ["clang"];
   const arArgv = driver.target !== null ? [...driver.argv.slice(0, 1), "ar"] : ["ar"];
   const vendor = vendorTlsDir();
   const archive = tlsArchivePath(sanitize, driver, buildIdentity, cacheRoot);

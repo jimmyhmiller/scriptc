@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, test } from "vitest";
-import { compileC, resolveCc } from "../src/backend/cc.js";
+import { compileC, engineConfigureArgs, resolveCc } from "../src/backend/cc.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -56,6 +56,75 @@ test("SCRIPTC_TARGET without zigcc is an error, never a silent clang cross build
 
 test("unknown SCRIPTC_CC values are rejected", () => {
   expect(() => resolveCc({ SCRIPTC_CC: "gcc" })).toThrow(/unknown SCRIPTC_CC/);
+});
+
+test("SCRIPTC_CC may name a compiler binary instead of leaving it to PATH", () => {
+  const d = resolveCc({ SCRIPTC_CC: "/usr/bin/clang" }, "darwin");
+  expect(d.argv).toEqual(["/usr/bin/clang"]);
+  expect(d.target).toBeNull();
+
+  const linux = resolveCc({ SCRIPTC_CC: "/opt/toolchain/bin/cc" }, "linux");
+  expect(linux.argv).toEqual(["/opt/toolchain/bin/cc"]);
+  expect(linux.targetArgs).toEqual(["-D_GNU_SOURCE"]);
+
+  const windows = resolveCc({ SCRIPTC_CC: "C:\\LLVM\\bin\\clang.exe" }, "win32");
+  expect(windows.argv).toEqual(["C:\\LLVM\\bin\\clang.exe"]);
+  expect(() => resolveCc({ SCRIPTC_CC: "C:\\LLVM\\bin\\clang.exe" }, "darwin")).toThrow(/unknown SCRIPTC_CC/);
+
+  // A UNC share is absolute; a forward-slash drive path is the same path.
+  expect(resolveCc({ SCRIPTC_CC: "\\\\build\\share\\cc.exe" }, "win32").argv).toEqual(["\\\\build\\share\\cc.exe"]);
+  expect(resolveCc({ SCRIPTC_CC: "C:/LLVM/bin/clang.exe" }, "win32").argv).toEqual(["C:/LLVM/bin/clang.exe"]);
+
+  // A separator-free name on win32 is still an ALIAS, not a path, so it
+  // meets the unknown-value error rather than the absolute-path one.
+  expect(() => resolveCc({ SCRIPTC_CC: "clang.exe" }, "win32")).toThrow(/unknown SCRIPTC_CC/);
+
+  // A named clang has no cross sysroots either — same refusal as bare clang.
+  expect(() => resolveCc({ SCRIPTC_CC: "/usr/bin/clang", SCRIPTC_TARGET: "aarch64-linux-gnu" })).toThrow(
+    /requires SCRIPTC_CC=zigcc/,
+  );
+});
+
+/* Relative paths would resolve against a DIFFERENT cwd depending on which
+ * inputs the build needs: program compiles run in the process cwd, vendored
+ * object builds run in a temp build dir. Refused up front rather than
+ * ENOENT-ing only on builds that happen to pull in regex or zlib. */
+test("a relative SCRIPTC_CC path is refused, not silently cwd-dependent", () => {
+  expect(() => resolveCc({ SCRIPTC_CC: "./cc" })).toThrow(/must be an absolute path/);
+  expect(() => resolveCc({ SCRIPTC_CC: "build/bin/clang" })).toThrow(/must be an absolute path/);
+  expect(() => resolveCc({ SCRIPTC_CC: "build\\bin\\clang.exe" }, "win32")).toThrow(/must be an absolute path/);
+  // DRIVE-RELATIVE win32 spellings are cwd-dependent too: "\bin\cc.exe"
+  // resolves against the current drive and "C:bin\cc.exe" against that
+  // drive's current directory. node:path's win32.isAbsolute accepts the
+  // first, which is why the guard cannot be spelled with it.
+  expect(() => resolveCc({ SCRIPTC_CC: "\\bin\\cc.exe" }, "win32")).toThrow(/must be an absolute path/);
+  expect(() => resolveCc({ SCRIPTC_CC: "/bin/cc.exe" }, "win32")).toThrow(/must be an absolute path/);
+  expect(() => resolveCc({ SCRIPTC_CC: "C:bin\\cc.exe" }, "win32")).toThrow(/must be an absolute path/);
+});
+
+/* --dynamic builds libqjs.a through CMake, which picks its C compiler from
+ * PATH unless handed CMAKE_C_COMPILER — so a named SCRIPTC_CC has to reach
+ * the configure argv, or the program and the engine archive it links come
+ * from two different compilers. Asserted on the argv rather than a real
+ * engine build: that build is a ~10s CMake configure-plus-compile. */
+test("a named SCRIPTC_CC reaches the engine's CMake configure as CMAKE_C_COMPILER", () => {
+  const named = resolveCc({ SCRIPTC_CC: "/opt/toolchain/bin/clang" }, "linux");
+  for (const sanitize of [false, true]) {
+    const args = engineConfigureArgs(sanitize, named, "/vendor/quickjs-ng", "/build/qjs");
+    expect(args).toContain("-DCMAKE_C_COMPILER=/opt/toolchain/bin/clang");
+    // The rest of the historical recipe is untouched by the addition.
+    expect(args.slice(0, 4)).toEqual(["-S", "/vendor/quickjs-ng", "-B", "/build/qjs"]);
+    expect(args).toContain(sanitize ? "-DQJS_ENABLE_ASAN=ON" : "-DCMAKE_BUILD_TYPE=MinSizeRel");
+    expect(args).toContain("-DQJS_BUILD_EXAMPLES=OFF");
+  }
+
+  // Bare clang keeps the exact historical argv — CMake's own default — and
+  // host `zig cc` is two argv words, which CMAKE_C_COMPILER cannot spell, so
+  // it stays on the same bare-clang vendored recipe mbedTLS uses.
+  const bare = engineConfigureArgs(false, resolveCc({}, "darwin"), "/v", "/b");
+  expect(bare.some((a) => a.startsWith("-DCMAKE_C_COMPILER"))).toBe(false);
+  const zig = engineConfigureArgs(false, resolveCc({ SCRIPTC_CC: "zigcc" }, "darwin"), "/v", "/b");
+  expect(zig).toEqual(bare);
 });
 
 test("zigcc resolves to `zig cc`; linux triples add -target and -D_GNU_SOURCE", () => {
