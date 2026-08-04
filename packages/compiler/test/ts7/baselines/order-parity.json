@@ -5476,6 +5476,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2675-string-code-point-at.ts": {
+   "order": [
+    "<repo>/tests/corpus/2675-string-code-point-at.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"

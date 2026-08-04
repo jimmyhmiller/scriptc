@@ -5061,7 +5061,8 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
       method: entry.method,
       receiver,
       args,
-      type: entry.result,
+      // codePointAt alone answers an undefined-armed union (see STR_METHODS).
+      type: entry.method === "codePointAt" ? L.withUndefinedArm(F64) : entry.result,
       loc: locOf(call),
     };
   }

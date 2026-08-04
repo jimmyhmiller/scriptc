@@ -3234,6 +3234,13 @@
       "note": "the lowered call form takes exactly 1 argument"
     },
     {
+      "id": "stdlib.string.codePointAt",
+      "kind": "stdlib",
+      "name": "string.prototype.codePointAt",
+      "status": "static",
+      "note": "the lowered call form takes exactly 1 argument"
+    },
+    {
       "id": "stdlib.string.endsWith",
       "kind": "stdlib",
       "name": "string.prototype.endsWith",

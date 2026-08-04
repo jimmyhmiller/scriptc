@@ -1388,7 +1388,11 @@ export type IrStrIntrinsicMethod =
   // The string iterator's step: the full code-POINT character at a UTF-16
   // index (astral chars come back whole where charAt truncates) — for-of
   // over strings desugars onto it, advancing by the result's length.
-  | "cpAt";
+  | "cpAt"
+  /** codePointAt(i): the code point at a UTF-16 index, typed as the
+   * interned `number | undefined` union — JS answers undefined past the
+   * end, which NaN could not spell without diverging from Node. */
+  | "codePointAt";
 
 /** The typed-array/Buffer method surface (bytesIntrinsic). Receiver/arg
  * conventions (validated): `length`/`byteLength` are property reads → f64;

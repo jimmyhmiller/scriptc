@@ -4467,7 +4467,7 @@ const DYN_PROTO_METHOD_NAMES = new Set([
   "at", "concat", "copyWithin", "entries", "every", "fill", "filter", "find", "findIndex", "findLast", "findLastIndex", "flat", "flatMap", "forEach", "includes", "indexOf", "join", "keys", "lastIndexOf", "map", "pop", "push", "reduce", "reduceRight", "reverse", "shift", "slice", "some", "sort", "splice", "toReversed", "toSorted", "toSpliced", "unshift", "values", "with",
   // String.prototype (the shared-name remainder — the string-only set
   // was claimed above)
-  "anchor", "big", "blink", "bold", "codePointAt", "fixed", "fontcolor", "fontsize", "isWellFormed", "italics", "link", "localeCompare", "normalize", "small", "strike", "sub", "sup", "toLocaleLowerCase", "toLocaleUpperCase", "toWellFormed",
+  "anchor", "big", "blink", "bold", "fixed", "fontcolor", "fontsize", "isWellFormed", "italics", "link", "localeCompare", "normalize", "small", "strike", "sub", "sup", "toLocaleLowerCase", "toLocaleUpperCase", "toWellFormed",
   // Number.prototype
   "toExponential", "toFixed", "toPrecision",
 ]);
@@ -4536,7 +4536,7 @@ export const DYN_DISPATCH_METHODS = new Set([
 /** STR_METHODS ∪ the regex-form names, MINUS everything Array (or any
  * other dyn kind's prototype) also declares. */
 const DYN_STRING_ONLY_METHODS = new Set([
-  "charCodeAt", "charAt", "startsWith", "endsWith", "substring", "repeat",
+  "charCodeAt", "charAt", "codePointAt", "startsWith", "endsWith", "substring", "repeat",
   "trim", "trimStart", "trimEnd", "split", "padStart", "padEnd",
   "toLowerCase", "toUpperCase", "replace", "replaceAll", "match", "matchAll",
   "search",
