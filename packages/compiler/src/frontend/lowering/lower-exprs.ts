@@ -2884,14 +2884,26 @@ export function lowerOptionalChain(L: Lowerer, expr: ts.CallExpression | ts.Prop
       }
     }
     const rest = def.arms.filter((a) => !isUnitType(a));
-    if (rest.length !== 1) {
+    if (rest.length === 0) {
       L.unsupported(
         "SC1090",
         expr,
-        `'?.' on '${L.fmt(receiver.type)}' (the guarded receiver is a sub-union; check a discriminant field first)`,
+        `'?.' on '${L.fmt(receiver.type)}' (every arm is a unit — there is no value to guard)`,
       );
     }
-    const narrowed = rest[0]!;
+    // ONE data arm: the guard extracts that arm's payload and the body sees
+    // the concrete type — the historic shape.
+    //
+    // SEVERAL data arms (`xs[i]?.field` — noUncheckedIndexedAccess types
+    // every indexed read `T | undefined`, and a discriminated-union T leaves
+    // all its arms behind): the body binds the union BOX itself, still
+    // carrying its unit arms, and the guard's job is only to answer whether
+    // the tag is one of them. Field reads inside the body lower to unionDisc
+    // over that union, which now skips the unit arms (they cannot arrive
+    // past the guard) — so no retag is needed and the box is simply
+    // retained, not consumed. A body that needs the concrete arm instead
+    // (a method call, a narrowing-dependent dispatch) meets its own fence.
+    const narrowed: IrType = rest.length === 1 ? rest[0]! : receiver.type;
     const id = `chain.${L.chainCounter++}`;
     const recvRef: IrExpr = { kind: "chainRecv", id, type: narrowed, loc: locOf(recvNode) };
 
@@ -9581,7 +9593,10 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
    * and `switch (r.kind)` work without dedicated test nodes. Anything else
    * on a union receiver is rejected specifically (narrow first). */
   export function lowerUnionProperty(L: Lowerer, expr: ts.PropertyAccessExpression): IrExpr | null {
-    if (expr.questionDotToken) return null;
+    // A chain-handled `?.` reaches here as the BODY of an optChain whose
+    // receiver kept several data arms: the guard already proved the tag is
+    // not a unit, so the field read is an ordinary unionDisc over the box.
+    if (expr.questionDotToken && !L.chainHandled.has(expr)) return null;
     const receiverIr = L.mapTypeOf(L.typeOf(expr.expression));
     if (receiverIr?.kind !== "union") return null;
     // Lower the receiver FIRST and read its actual IR union: a partially
@@ -9624,7 +9639,19 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
     if (!def) throw new Error(`lowerer bug: unknown union ${value.type.unionId}`);
     const field = expr.name.text;
     let common: IrType | null = null;
+    let dataArms = 0;
     for (const arm of def.arms) {
+      // UNIT arms are unreachable at a field read. tsc rejects reading a
+      // member off a possibly-nullish value (TS2532/TS18048), so arriving
+      // here means it already proved the receiver non-nullish — either by
+      // narrowing or because this is an optional chain's BODY, where the
+      // guard has answered and only the data arms can flow. The lowered
+      // value still carries the full union (the box is what it is), so the
+      // switch simply has no case for a tag that cannot arrive. Skipping
+      // them is what lets `xs[i]?.kind` compile at all, since
+      // noUncheckedIndexedAccess makes every indexed read `T | undefined`.
+      if (isUnitType(arm)) continue;
+      dataArms++;
       let ft: IrType | undefined;
       if (arm.kind === "record") {
         ft = L.shapes.get(arm.shapeId)?.fields.find((f) => f.name === field)?.type;
@@ -9637,7 +9664,7 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       }
       common = ft;
     }
-    if (common) {
+    if (common && dataArms > 0) {
       return {
         kind: "unionDisc",
         unionId: value.type.unionId,

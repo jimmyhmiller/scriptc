@@ -815,14 +815,22 @@ export function emitExpr(E: CEmitter, e: IrExpr): Temp {
         const unitTags = def.arms.flatMap((a, i) => (isUnitType(a) ? [i] : []));
         const narrowIdx = def.arms.findIndex((a) => !isUnitType(a));
         if (unitTags.length === 0 || narrowIdx < 0) throw new Error("emitter bug: optChain union arms");
-        const narrowed = def.arms[narrowIdx]!;
+        // SEVERAL data arms: the frontend types chainRecv as the receiver
+        // union itself, so the bind holds the BOX (retained, not a payload
+        // extraction) and the body reads through it. Exactly one data arm
+        // keeps the historic payload extraction.
+        const bindWholeBox =
+          e.receiver.type.kind === "union" &&
+          def.arms.filter((a) => !isUnitType(a)).length > 1;
+        const narrowed: IrType = bindWholeBox ? e.receiver.type : def.arms[narrowIdx]!;
         const r = E.emitExpr(e.receiver);
         const bind = `sc_t${E.tempCounter++}`;
         E.line(`${cDecl(narrowed, bind)} = ${isRefCounted(narrowed) ? "NULL" : "0"};`);
         if (isRefCounted(narrowed)) E.currentFrame().push({ name: bind, type: narrowed });
         const test = unitTags.map((t) => `${r.name}->tag == ${t}`).join(" || ");
-        const extract =
-          narrowed.kind === "f64"
+        const extract = bindWholeBox
+          ? retainCallC(narrowed, r.name)
+          : narrowed.kind === "f64"
             ? `scr_union_get_f64(${r.name})`
             : narrowed.kind === "bool"
               ? `scr_union_get_bool(${r.name})`
@@ -2410,6 +2418,10 @@ export function emitExpr(E: CEmitter, e: IrExpr): Temp {
         E.line(`switch (${u.name}->tag) {`);
         E.indent++;
         def.arms.forEach((arm, i) => {
+          // A unit arm cannot arrive here: the frontend narrowed it away, or
+          // this read sits in an optional chain's body where the guard has
+          // already answered. It simply gets no case.
+          if (isUnitType(arm)) return;
           if (arm.kind !== "record" && arm.kind !== "object") {
             throw new Error(`emitter bug: unionDisc arm of kind ${arm.kind}`);
           }
