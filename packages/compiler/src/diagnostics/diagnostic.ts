@@ -178,7 +178,7 @@ export const UNSUPPORTED: Record<string, UnsupportedEntry> = {
   SC1016: {
     feature: "circular imports",
     milestone: "later",
-    hint: "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window",
+    hint: "cycles of ES modules with declaration-only top levels compile as-is when each cycle-crossing binding is either used only inside function bodies or is itself a hoisted function declaration (those are initialized before any module body runs); move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window",
   },
   // Class DECLARATIONS shipped; SC1020's remaining use is class expressions.
   SC1020: { feature: "class expressions", milestone: "later" },

@@ -1,0 +1,7 @@
+cycle-arrow-const/a.ts:1:1 - error SC1016: circular imports (cycle-arrow-const/a.ts → cycle-arrow-const/b.ts → cycle-arrow-const/a.ts; the cycle-crossing binding 'visit' is read at cycle-arrow-const/b.ts:4, outside any function body — a read during the init window observes the partially-initialized module (Node's TDZ ReferenceError / stale var), which is not modeled) are not supported yet
+
+  1 | import { table } from "./b.ts";
+    | ^
+  2 | 
+
+  hint: cycles of ES modules with declaration-only top levels compile as-is when each cycle-crossing binding is either used only inside function bodies or is itself a hoisted function declaration (those are initialized before any module body runs); move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window

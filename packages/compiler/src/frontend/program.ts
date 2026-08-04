@@ -1112,6 +1112,31 @@ function backEdgeUseOffence7(
   for (const bindingName of bindingNames) {
     const sym = checker.getSymbolAtLocation(bindingName);
     if (sym === undefined) continue;
+    // HOISTED FUNCTION BINDINGS cross a cycle safely in ANY position.
+    // A function declaration's binding is initialized when the module is
+    // INSTANTIATED — before any module body in the graph evaluates — so a
+    // read during the init window always answers the fully-formed
+    // function. Node's TDZ (let/const/class) and stale-var outcomes, the
+    // two hazards this fence models, are both unreachable for it. The
+    // dispatch tables real codebases build at top level over imported
+    // visitors (`{ x: visitX }`) are exactly this shape. Note the object
+    // literal must use PLAIN keys: a COMPUTED key (`{ [Kind.X]: visitX }`)
+    // is separately non-inert to nonInertTopLevel7 and still refused —
+    // this admission is about the cycle-crossing BINDING, not about what
+    // the enclosing initializer is allowed to be. Aliases are followed:
+    // `export { f as g }` re-exports the same function declaration.
+    // A BODY is required: `declare function f(): void` is a bodyless
+    // FunctionDeclaration that creates NO runtime binding — nothing is
+    // hoisted, the top-level read answers nothing, and Node refuses the
+    // module outright because the name was never exported. Requiring one
+    // declaration with a body keeps OVERLOADS working: their bodyless
+    // signature declarations sit alongside the single implementation.
+    let target = sym;
+    if (target.flags & ts.SymbolFlags.Alias) target = checker.getAliasedSymbol(target);
+    const decls = checker.declarationsOf(target);
+    const fnDecls = decls.filter((d): d is ts.FunctionDeclaration => ts.isFunctionDeclaration(d));
+    if (decls.length > 0 && fnDecls.length === decls.length && fnDecls.some((d) => d.body !== undefined))
+      continue;
     let offence: { name: string; node: ts.Node } | null = null;
     const visit = (node: ts.Node): void => {
       if (offence !== null || ts.isImportDeclaration(node)) return;

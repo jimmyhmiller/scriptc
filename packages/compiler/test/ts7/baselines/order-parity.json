@@ -5476,6 +5476,14 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2687-cycle-hoisted-function/main.ts": {
+   "order": [
+    "<repo>/tests/corpus/2687-cycle-hoisted-function/b.ts",
+    "<repo>/tests/corpus/2687-cycle-hoisted-function/a.ts",
+    "<repo>/tests/corpus/2687-cycle-hoisted-function/main.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"
@@ -6542,7 +6550,7 @@
       "end": 0
      },
      "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
+     "hint": "cycles of ES modules with declaration-only top levels compile as-is when each cycle-crossing binding is either used only inside function bodies or is itself a hoisted function declaration (those are initialized before any module body runs); move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
     }
    ]
   },
@@ -6593,6 +6601,46 @@
    ],
    "diags": []
   },
+  "<repo>/tests/diagnostics/cycle-ambient-function/main.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/cycle-ambient-function/b.ts",
+    "<repo>/tests/diagnostics/cycle-ambient-function/a.ts",
+    "<repo>/tests/diagnostics/cycle-ambient-function/main.ts"
+   ],
+   "diags": [
+    {
+     "code": "SC1016",
+     "message": "circular imports (<repo>/tests/diagnostics/cycle-ambient-function/a.ts → <repo>/tests/diagnostics/cycle-ambient-function/b.ts → <repo>/tests/diagnostics/cycle-ambient-function/a.ts; the cycle-crossing binding 'visit' is read at <repo>/tests/diagnostics/cycle-ambient-function/b.ts:4, outside any function body — a read during the init window observes the partially-initialized module (Node's TDZ ReferenceError / stale var), which is not modeled) are not supported yet",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/cycle-ambient-function/a.ts",
+      "start": 0,
+      "end": 0
+     },
+     "milestone": "later",
+     "hint": "cycles of ES modules with declaration-only top levels compile as-is when each cycle-crossing binding is either used only inside function bodies or is itself a hoisted function declaration (those are initialized before any module body runs); move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
+    }
+   ]
+  },
+  "<repo>/tests/diagnostics/cycle-arrow-const/main.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/cycle-arrow-const/b.ts",
+    "<repo>/tests/diagnostics/cycle-arrow-const/a.ts",
+    "<repo>/tests/diagnostics/cycle-arrow-const/main.ts"
+   ],
+   "diags": [
+    {
+     "code": "SC1016",
+     "message": "circular imports (<repo>/tests/diagnostics/cycle-arrow-const/a.ts → <repo>/tests/diagnostics/cycle-arrow-const/b.ts → <repo>/tests/diagnostics/cycle-arrow-const/a.ts; the cycle-crossing binding 'visit' is read at <repo>/tests/diagnostics/cycle-arrow-const/b.ts:4, outside any function body — a read during the init window observes the partially-initialized module (Node's TDZ ReferenceError / stale var), which is not modeled) are not supported yet",
+     "loc": {
+      "file": "<repo>/tests/diagnostics/cycle-arrow-const/a.ts",
+      "start": 0,
+      "end": 0
+     },
+     "milestone": "later",
+     "hint": "cycles of ES modules with declaration-only top levels compile as-is when each cycle-crossing binding is either used only inside function bodies or is itself a hoisted function declaration (those are initialized before any module body runs); move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
+    }
+   ]
+  },
   "<repo>/tests/diagnostics/cycle-tdz-read/main.ts": {
    "order": [
     "<repo>/tests/diagnostics/cycle-tdz-read/b.ts",
@@ -6609,7 +6657,7 @@
       "end": 0
      },
      "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
+     "hint": "cycles of ES modules with declaration-only top levels compile as-is when each cycle-crossing binding is either used only inside function bodies or is itself a hoisted function declaration (those are initialized before any module body runs); move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
     }
    ]
   },
@@ -6629,7 +6677,7 @@
       "end": 0
      },
      "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
+     "hint": "cycles of ES modules with declaration-only top levels compile as-is when each cycle-crossing binding is either used only inside function bodies or is itself a hoisted function declaration (those are initialized before any module body runs); move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
     }
    ]
   },
@@ -6649,7 +6697,7 @@
       "end": 0
      },
      "milestone": "later",
-     "hint": "cycles of ES modules with declaration-only top levels whose cycle-crossing bindings are only used inside function bodies compile as-is; move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
+     "hint": "cycles of ES modules with declaration-only top levels compile as-is when each cycle-crossing binding is either used only inside function bodies or is itself a hoisted function declaration (those are initialized before any module body runs); move the named top-level read or call into a function body (or break the named edge) so nothing runs during the cycle's init window"
     }
    ]
   },
