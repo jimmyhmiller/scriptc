@@ -5055,13 +5055,14 @@ export function lowerNew(L: Lowerer, expr: ts.NewExpression): IrExpr {
           loc,
         };
       }
-      // Encoder objects likewise exist only inside the composed forms
-      // (lowerTextCodecCall claims those before the receiver lowers).
+      // Encoder objects likewise never exist: lowerTextCodecCall claims
+      // composed calls before the receiver lowers, while the same-scope
+      // const store-then-call declaration is erased before reaching here.
       if (symbol && (symbol.name === "TextDecoder" || symbol.name === "TextEncoder") && L.isStdlibSymbol(symbol)) {
         L.noLowering(
           `new ${symbol.name}`,
           expr,
-          `${symbol.name} values have no representation — the composed form compiles: ` +
+          `${symbol.name} values have no representation — a same-scope const store-then-call or the composed form compiles: ` +
             (symbol.name === "TextDecoder"
               ? "new TextDecoder().decode(bytes)"
               : "new TextEncoder().encode(s)"),
@@ -5224,7 +5225,8 @@ export function lowerNew(L: Lowerer, expr: ts.NewExpression): IrExpr {
             expr,
             `Map values of type '${L.checker.typeToString(targs[1])}' ` +
               `(Map values must be number, string, boolean, records, class instances, ` +
-              `arrays, promises, or unions of those — not functions, Maps, 'unknown', or 'any')`,
+              `arrays, maps, sets, promises, or unions of those — not functions, ` +
+              `'unknown', or 'any')`,
           );
         }
         L.badType(expr, tsType);

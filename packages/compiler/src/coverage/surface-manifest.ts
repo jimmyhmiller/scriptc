@@ -38,6 +38,7 @@
  * byte-deterministic: entries sort by id, keys are emitted in one fixed
  * order, and the output carries no timestamps or absolute paths. */
 import { FENCE_CODES, UNSUPPORTED } from "../diagnostics/diagnostic.js";
+import { NODE24_FETCH_COMPAT_PROFILE } from "../compat/fetch-profile.js";
 import { SUPPORTED_BUILTIN_MODULES, SUPPORTED_NODE_MODULES } from "../frontend/shared.js";
 import {
   AMBIENT_SURFACE_FNS,
@@ -89,6 +90,8 @@ const COVERAGE_NOTES: string[] = [
   "stdlib and node-builtin member entries name surface whose LOWERED call forms are constrained (arity, argument shapes); declared call forms outside the lowered set are refused per site, with code SC2020 for standard-library and node-builtin surface.",
   "Entries with status 'unsupported' or 'dynamic-only' describe where the named code is raised: forms of the construct outside the supported subset are refused with that code — not that every form of the named feature is refused. Supported forms appear as their own static entries where a table projects them.",
   "Entries with status 'dynamic-only' compile when the build embeds the dynamic engine (--dynamic); without the flag each use site is refused with the entry's code.",
+  `The engine-free fetch projection targets Node ${NODE24_FETCH_COMPAT_PROFILE.target.node} with bundled Undici ${NODE24_FETCH_COMPAT_PROFILE.target.undici}. Each projected row names the differential evidence that guards it; changing the pinned Node or Undici version is an explicit profile update.`,
+  "The fetch profile also contains a runtime-reflected census of the selected fetch, abort, Headers, and readable-stream interfaces plus RequestInit/ResponseInit dictionary reads. Static, dynamic-only, and unsupported census rows are projected here; its explicitly out-of-scope metadata rows and adjacent-interface exclusions remain in the profile so absence is deliberate rather than ambiguous.",
   "Process-level diagnostic codes are not surface entries: SC0001-SC0004 are preflight gates, SC1110 is a comptime evaluation failure, SC3001 is the alternate-backend tier refusal, SC9001/SC9002 are internal errors.",
   "No scheduling metadata is published; entry ids are the stable diff keys across releases.",
 ];
@@ -165,12 +168,24 @@ export function generateSurfaceManifest(compilerVersion: string): SurfaceManifes
 
   // ── stdlib: string / array / map / set method surfaces ────────────────
   for (const [name, entry] of Object.entries(STR_METHODS)) {
+    // A name can be BOTH static and island-only by call shape: replace /
+    // replaceAll lower statically over a string pattern but keep the
+    // replacer (function) overload in the engine. The static row wins the
+    // id — the overlap earns a tail saying the other shapes are SC2012 —
+    // and the island loop below skips what is projected here. Same shape as
+    // the Math and Number surfaces; string was the one naive projection,
+    // which is how two rows could claim stdlib.string.replace.
+    const island = ISLAND_SURFACE.string[name];
     add({
       id: `stdlib.string.${name}`,
       kind: "stdlib",
       name: `string.prototype.${name}`,
       status: "static",
-      note: arityNote(entry.minArgs, entry.maxArgs),
+      note:
+        arityNote(entry.minArgs, entry.maxArgs) +
+        (island !== undefined
+          ? "; other declared call shapes run only in the embedded dynamic engine (SC2012 without --dynamic)"
+          : ""),
     });
   }
   for (const name of [...ARRAY_METHODS]) {
@@ -247,6 +262,7 @@ export function generateSurfaceManifest(compilerVersion: string): SurfaceManifes
     }
   }
   for (const name of Object.keys(ISLAND_SURFACE.string)) {
+    if (Object.hasOwn(STR_METHODS, name)) continue; // projected static above
     add({
       id: `stdlib.string.${name}`,
       kind: "stdlib",
@@ -307,6 +323,65 @@ export function generateSurfaceManifest(compilerVersion: string): SurfaceManifes
         ...(hint !== undefined ? { note: hint } : {}),
       });
     }
+  }
+
+  // ── fetch/Web platform: one explicit, versioned compatibility profile ─
+  const fetchTarget =
+    `Node ${NODE24_FETCH_COMPAT_PROFILE.target.node} / ` +
+    `Undici ${NODE24_FETCH_COMPAT_PROFILE.target.undici}`;
+  for (const operation of NODE24_FETCH_COMPAT_PROFILE.operations) {
+    const evidence = operation.evidence.map((item) =>
+      item.generated !== undefined
+        ? `generated:${item.generated}`
+        : `fixture:${item.fixture!}`
+    );
+    add({
+      id: operation.id,
+      kind: "stdlib",
+      name: operation.name,
+      status: "static",
+      note:
+        `${fetchTarget}; facets: ${operation.facets.join(", ")}; ` +
+        `differential evidence: ${evidence.join(", ")}`,
+    });
+  }
+  for (const option of NODE24_FETCH_COMPAT_PROFILE.requestInit) {
+    const evidence = option.evidence.map((item) =>
+      item.generated !== undefined
+        ? `generated:${item.generated}`
+        : `fixture:${item.fixture!}`
+    );
+    add({
+      id: option.id,
+      kind: "stdlib",
+      name: option.name,
+      status: "static",
+      note:
+        `${fetchTarget}; conversion: ${option.conversion}; ` +
+        `differential evidence: ${evidence.join(", ")}`,
+    });
+  }
+  for (const row of NODE24_FETCH_COMPAT_PROFILE.inventory.entries) {
+    if (row.status !== "dynamic-only" && row.status !== "unsupported") continue;
+    if (row.code === undefined || row.reason === undefined) {
+      throw new Error(`non-static fetch inventory row '${row.id}' is incomplete`);
+    }
+    const name =
+      row.placement === "constructor"
+        ? `${row.owner} constructor`
+        : row.placement === "dictionary"
+          ? `${row.owner}.${row.member}`
+          : row.owner === "globalThis"
+            ? row.member
+            : `${row.owner}.${row.member}`;
+    add({
+      id: row.id,
+      kind: "stdlib",
+      name,
+      status: row.status,
+      code: row.code,
+      note: `${fetchTarget}; ${row.reason}`,
+    });
   }
 
   // ── ambient dedicated-path surfaces: the attestation's ground ─────────

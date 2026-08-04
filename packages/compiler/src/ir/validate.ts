@@ -31,7 +31,9 @@ export const STR_INTRINSIC_SIGS: Record<
 > = {
   length: { argTypes: [], minArgs: 0, result: F64 },
   charCodeAt: { argTypes: [F64], minArgs: 1, result: F64 },
+  codePointAt: { argTypes: [F64], minArgs: 1, result: F64 }, // union-checked below
   charAt: { argTypes: [F64], minArgs: 1, result: STRING },
+  indexCharAt: { argTypes: [F64], minArgs: 1, result: STRING },
   indexOf: { argTypes: [STRING, F64], minArgs: 1, result: F64 },
   includes: { argTypes: [STRING, F64], minArgs: 1, result: BOOL },
   startsWith: { argTypes: [STRING], minArgs: 1, result: BOOL },
@@ -42,7 +44,9 @@ export const STR_INTRINSIC_SIGS: Record<
   trim: { argTypes: [], minArgs: 0, result: STRING },
   trimStart: { argTypes: [], minArgs: 0, result: STRING },
   trimEnd: { argTypes: [], minArgs: 0, result: STRING },
-  split: { argTypes: [STRING], minArgs: 1, result: arrayOf(STRING) },
+  split: { argTypes: [STRING, F64], minArgs: 1, result: arrayOf(STRING) },
+  replaceStr: { argTypes: [STRING, STRING], minArgs: 2, result: STRING },
+  replaceAllStr: { argTypes: [STRING, STRING], minArgs: 2, result: STRING },
   padStart: { argTypes: [F64, STRING], minArgs: 2, result: STRING },
   padEnd: { argTypes: [F64, STRING], minArgs: 2, result: STRING },
   toLowerCase: { argTypes: [], minArgs: 0, result: STRING },
@@ -83,6 +87,20 @@ export const REGEX_INTRINSIC_SIGS: Record<
  * the libCall case checks it specially, like process.envGet's result.
  * Exported for the frontend's lib-boundary pass (lib-boundary.ts). */
 export const LIB_FN_SIGS: Record<IrLibFn, { argTypes: (IrType | null)[]; result: IrType }> = {
+  "fetch.start": { argTypes: [STRING, DYN], result: { kind: "promise", inner: DYN } },
+  "fetch.responseJson": { argTypes: [DYN], result: { kind: "promise", inner: DYN } },
+  "fetch.responseText": { argTypes: [DYN], result: { kind: "promise", inner: STRING } },
+  "fetch.responseBytes": { argTypes: [DYN], result: { kind: "promise", inner: BYTES_U8 } },
+  "fetch.abortTimeout": { argTypes: [DYN], result: DYN },
+  "fetch.abortNow": { argTypes: [DYN], result: DYN },
+  "fetch.abortAny": { argTypes: [DYN], result: DYN },
+  "fetch.streamNew": { argTypes: [DYN], result: DYN },
+  // Program-dependent iterable: typed arrays/bytes/string stay intact so
+  // the native stream can pull lazily; checked-dynamic values are the
+  // fallback. The libCall validator below checks the closed set.
+  "fetch.streamFrom": { argTypes: [null], result: DYN },
+  // The chunk/result record depends on ReadableStream<T>; validated below.
+  "fetch.readerRead": { argTypes: [DYN], result: VOID },
   "island.eval": { argTypes: [STRING], result: STRING },
   "island.import": { argTypes: [STRING, STRING, STRING], result: JSVAL },
   "island.importDyn": { argTypes: [STRING], result: JSVAL },
@@ -216,6 +234,7 @@ export const LIB_FN_SIGS: Record<IrLibFn, { argTypes: (IrType | null)[]; result:
   "num.toExponential": { argTypes: [F64], result: STRING },
   "num.toFixed0": { argTypes: [F64], result: STRING },
   "num.toFixed": { argTypes: [F64, F64], result: STRING },
+  "num.toStringRadix": { argTypes: [F64, F64], result: STRING },
   "num.sameValue": { argTypes: [F64, F64], result: BOOL },
   "intl.numFormatEnUs": { argTypes: [F64], result: STRING },
   "sym.new": { argTypes: [STRING], result: SYMBOL_T },
@@ -1340,14 +1359,16 @@ export function validateModule(mod: IrModule): IrValidationError[] {
       // sibling rules live in unionFuncSetArmsOk (shared with the frontend's
       // union builders): a func arm allows unit and FUNC siblings (the
       // nullable-callback shape, and the primitive-constructor tables where
-      // closure pointer identity per tag is the narrowing); a set arm is
+      // closure pointer identity per tag is the narrowing); a map/set arm is
       // valid exactly when every other arm is a unit (the defaulted-Set-
-      // param ABI); func/set-beside-data stays out.
-      if (arm.kind === "void" || arm.kind === "union" || arm.kind === "map" || arm.kind === "dyn" || arm.kind === "jsval" || arm.kind === "generator") {
+      // param ABI, and the container-or-absent shape `m.get(k)` answers once
+      // nested containers are legal Map values); func/map/set-beside-data
+      // stays out.
+      if (arm.kind === "void" || arm.kind === "union" || arm.kind === "dyn" || arm.kind === "jsval" || arm.kind === "generator") {
         errors.push({ message: `union ${u.id}: arm ${i} is ${arm.kind}`, loc: noLoc });
       }
       if (
-        (arm.kind === "func" || arm.kind === "set") &&
+        (arm.kind === "func" || arm.kind === "set" || arm.kind === "map") &&
         !unionFuncSetArmsOk(u.arms)
       ) {
         errors.push({ message: `union ${u.id}: ${arm.kind} arm ${i} beside non-unit arms`, loc: noLoc });
@@ -1501,6 +1522,38 @@ function validateFunction(
   const err = (message: string, loc: SrcLoc) =>
     errors.push({ message: `in ${fn.name}: ${message}`, loc });
 
+  const asyncCaches = [
+    ["asyncCacheGlobal", fn.asyncCacheGlobal],
+    ["asyncCycleCacheGlobal", fn.asyncCycleCacheGlobal],
+  ] as const;
+  for (const [field, cacheId] of asyncCaches) {
+    if (cacheId === undefined) continue;
+    if (fn.async !== true) {
+      err(`an ${field} is only valid on an async function`, fn.loc);
+    }
+    if (fn.params.length !== 0 || (fn.captures?.length ?? 0) !== 0) {
+      err("a cached async function must have no parameters or captures", fn.loc);
+    }
+    const cache = globals.get(cacheId);
+    if (cache === undefined) {
+      err(`async cache names undeclared global "${cacheId}"`, fn.loc);
+    } else {
+      const expected: IrType = { kind: "promise", inner: fn.returnType };
+      if (!typeEquals(cache.type, expected)) {
+        err(
+          `async cache global "${cacheId}" has type ${typeKey(cache.type)}, expected ${typeKey(expected)}`,
+          fn.loc,
+        );
+      }
+      if (!cache.mutable) {
+        err(`async cache global "${cacheId}" is immutable`, fn.loc);
+      }
+    }
+  }
+  if (fn.asyncCycleCacheGlobal !== undefined && fn.asyncCacheGlobal === undefined) {
+    err("an asyncCycleCacheGlobal requires a module asyncCacheGlobal", fn.loc);
+  }
+
   // The class graph's two questions (upcast/downcast/instanceOf/virtualCall
   // legality): strict-descendant tests over the base links, and hierarchy
   // membership (a class that extends or is extended).
@@ -1581,6 +1634,24 @@ function validateFunction(
   // Optional chains open a binding scope: chainRecv is valid only inside
   // the body of the optChain whose id it names.
   const activeChains = new Map<string, IrType>();
+
+  const liveDynRefEligible = (
+    type: IrType,
+    seen = new Set<string>(),
+  ): boolean => {
+    if (
+      type.kind === "record" ||
+      type.kind === "array" ||
+      type.kind === "bytes"
+    ) {
+      return true;
+    }
+    if (type.kind !== "union" || seen.has(type.unionId)) return false;
+    seen.add(type.unionId);
+    return unions.get(type.unionId)?.arms.some((arm) =>
+      liveDynRefEligible(arm, seen)
+    ) ?? false;
+  };
 
   function checkExpr(e: IrExpr): void {
     switch (e.kind) {
@@ -1871,12 +1942,15 @@ function validateFunction(
           break;
         }
         const rest = def.arms.filter((a) => !isUnitType(a));
-        if (rest.length !== 1 || rest.length === def.arms.length) {
-          err("optChain receiver must have unit arms and exactly one non-unit arm", e.loc);
+        if (rest.length === 0 || rest.length === def.arms.length) {
+          err("optChain receiver must have unit arms and at least one non-unit arm", e.loc);
           break;
         }
         if (activeChains.has(e.id)) err(`optChain id "${e.id}" shadows an active chain`, e.loc);
-        activeChains.set(e.id, rest[0]!);
+        // ONE data arm binds that arm's payload; SEVERAL bind the union BOX
+        // itself — the guard only proves the tag is not a unit, and field
+        // reads inside the body lower to unionDisc over that same union.
+        activeChains.set(e.id, rest.length === 1 ? rest[0]! : e.receiver.type);
         checkExpr(e.body);
         activeChains.delete(e.id);
         if (e.type.kind === "void") {
@@ -2025,6 +2099,20 @@ function validateFunction(
           const want = sig.argTypes[i];
           if (want) expectType(a, want, `strIntrinsic ${e.method} arg ${i}`);
         });
+        if (e.method === "codePointAt") {
+          // The result is the interned `number | undefined` union: JS
+          // answers undefined past the end, and the -1 the runtime returns
+          // is the emitter's sentinel for that arm, never a value.
+          const rdef = e.type.kind === "union" ? unions.get(e.type.unionId) : undefined;
+          if (
+            !rdef ||
+            !rdef.arms.some((a) => a.kind === "undefinedT") ||
+            !rdef.arms.some((a) => a.kind === "f64")
+          ) {
+            err("strIntrinsic codePointAt result must be the number|undefined union", e.loc);
+          }
+          break;
+        }
         if (!typeEquals(e.type, sig.result)) {
           err(`strIntrinsic ${e.method} must be ${sig.result.kind}, got ${e.type.kind}`, e.loc);
         }
@@ -2209,6 +2297,14 @@ function validateFunction(
               ? { argTypes: [F64], minArgs: 1, result: F64 }
               : e.method === "slice" || e.method === "subarray"
                 ? { argTypes: [F64, F64], minArgs: 0, result: bytesOf(recv.elem) }
+                : e.method === "toReversed"
+                  ? { argTypes: [], minArgs: 0, result: bytesOf(recv.elem) }
+                : e.method === "with"
+                  ? { argTypes: [F64, F64], minArgs: 2, result: bytesOf(recv.elem) }
+                  : e.method === "join"
+                    ? { argTypes: [STRING], minArgs: 1, result: STRING }
+                    : e.method === "toArray"
+                      ? { argTypes: [], minArgs: 0, result: arrayOf(F64) }
                 : e.method === "setFrom"
                   ? { argTypes: [bytesOf(recv.elem), F64], minArgs: 1, result: VOID }
                   : e.method === "toString"
@@ -2273,10 +2369,16 @@ function validateFunction(
                   ? { argTypes: [elem], result: BOOL }
                   : e.method === "join"
                     ? { argTypes: [STRING], result: STRING }
-                    : e.method === "slice"
-                      ? { argTypes: [F64, F64], result: e.receiver.type }
-                      : e.method === "splice"
-                        ? { argTypes: [F64, F64], result: e.receiver.type }
+                : e.method === "slice"
+                  ? { argTypes: [F64, F64], result: e.receiver.type }
+                  : e.method === "toReversed"
+                    ? { argTypes: [], result: e.receiver.type }
+                    : e.method === "toSpliced"
+                      ? { argTypes: [F64, F64, e.receiver.type], result: e.receiver.type }
+                      : e.method === "with"
+                        ? { argTypes: [F64, elem], result: e.receiver.type }
+                  : e.method === "splice"
+                    ? { argTypes: [F64, F64], result: e.receiver.type }
                         : e.method === "shift"
                           ? { argTypes: [], result: e.type } // union-checked below
                           : { argTypes: [], result: F64 }; // length
@@ -2958,6 +3060,9 @@ function validateFunction(
         if (!canConvertToDyn(vt, (id) => records.get(id), (id) => unions.get(id))) {
           err(`dynFrom of non-dyn-convertible type ${vt.kind}`, e.loc);
         }
+        if (e.liveRef && !liveDynRefEligible(vt)) {
+          err(`live dynFrom of unsupported type ${vt.kind}`, e.loc);
+        }
         break;
       }
       case "dynFromJsval": {
@@ -3172,7 +3277,13 @@ function validateFunction(
         if (e.type.kind === "void" || e.type.kind === "undefinedT" || e.type.kind === "nullT") {
           err(`unionDisc of valueless type ${e.type.kind}`, e.loc);
         }
+        let unionDiscDataArms = 0;
         def.arms.forEach((arm, i) => {
+          // Unit arms cannot arrive at a field read: either the frontend
+          // narrowed them away, or this is an optional chain's body where
+          // the guard already answered. They get no switch case.
+          if (isUnitType(arm)) return;
+          unionDiscDataArms++;
           const fieldType =
             arm.kind === "record"
               ? records.get(arm.shapeId)?.fields.find((f) => f.name === e.field)?.type
@@ -3185,6 +3296,9 @@ function validateFunction(
             err(`unionDisc: arm ${i} field "${e.field}" is ${fieldType.kind}, not ${e.type.kind}`, e.loc);
           }
         });
+        if (unionDiscDataArms === 0) {
+          err(`unionDisc of ${e.unionId}: every arm is a unit — nothing to read`, e.loc);
+        }
         break;
       }
       case "unionKeyGet": {
@@ -3263,6 +3377,17 @@ function validateFunction(
         break;
       }
       case "intrinsic":
+        if (e.name === "module.await") {
+          if (e.args.length !== 1) err("module.await takes exactly one argument", e.loc);
+          for (const a of e.args) {
+            checkExpr(a);
+            if (a.type.kind !== "promise" || a.type.inner.kind !== "void") {
+              err(`${typeKey(a.type)} argument to module.await (needs promise<void>)`, a.loc);
+            }
+          }
+          if (e.type.kind !== "void") err("module.await must be void", e.loc);
+          break;
+        }
         if (e.name === "promise.all") {
           // ONE argument: an array of promises whose inner type is the
           // result's array element (or void, collapsing to promise<void>).
@@ -3383,6 +3508,51 @@ function validateFunction(
           const want = sig.argTypes[i];
           if (want) expectType(a, want, `libCall ${e.fn} arg ${i}`);
         });
+        if (e.fn === "fetch.streamFrom") {
+          const t = e.args[0]?.type;
+          const ok =
+            t?.kind === "string" ||
+            (t?.kind === "bytes" && t.elem === "u8") ||
+            (t?.kind === "array" &&
+              canConvertToDyn(
+                t.elem,
+                (id) => records.get(id),
+                (id) => unions.get(id),
+              )) ||
+            t?.kind === "dyn";
+          if (!ok) {
+            err(
+              `libCall fetch.streamFrom arg 0: expected a supported iterable, got ${t?.kind}`,
+              e.loc,
+            );
+          }
+          break;
+        }
+        if (e.fn === "fetch.readerRead") {
+          if (e.type.kind !== "promise" || e.type.inner.kind !== "record") {
+            err(
+              `libCall fetch.readerRead must return a promise of a read-result record`,
+              e.loc,
+            );
+          }
+          break;
+        }
+        if (e.fn === "fetch.responseText" || e.fn === "fetch.responseBytes") {
+          const valueType = e.fn === "fetch.responseText" ? STRING : BYTES_U8;
+          const inner = e.type.kind === "promise" ? e.type.inner : null;
+          const union = inner?.kind === "union" ? unions.get(inner.unionId) : undefined;
+          if (
+            inner === null ||
+            (!typeEquals(inner, valueType) &&
+              !union?.arms.some((arm) => typeEquals(arm, valueType)))
+          ) {
+            err(
+              `libCall ${e.fn} must return a promise whose value includes ${valueType.kind}`,
+              e.loc,
+            );
+          }
+          break;
+        }
         if (e.fn === "string.fromCharCode") {
           // One packed f64[] or one bytes value (the spread form).
           const t = e.args[0]?.type;
@@ -3522,12 +3692,14 @@ function validateFunction(
           }
           break;
         }
-        if (e.fn === "http.requestCb" || e.fn === "http.requestUrlCb" || e.fn === "http.clientOnResponse" ||
+        if (e.fn === "http.requestCb" || e.fn === "https.requestCb" ||
+            e.fn === "http.requestUrlCb" || e.fn === "http.clientOnResponse" ||
             e.fn === "http.requestAgentCb" || e.fn === "https.requestAgentCb" ||
             e.fn === "https.requestUrlCb") {
           // The response listener: void, no params or exactly (res: httpReq).
           const cbT = e.args[
             e.fn === "http.requestCb" ? 7
+            : e.fn === "https.requestCb" ? 9
             : e.fn === "http.requestUrlCb" || e.fn === "https.requestUrlCb" ? 3
             : e.fn === "http.requestAgentCb" ? 8
             : e.fn === "https.requestAgentCb" ? 10
@@ -4640,7 +4812,7 @@ function validateFunction(
           getProp: 1, setProp: 2, getIdx: 2, setIdx: 3, globalGet: 0,
           undefLit: 0, nullLit: 0, iterNew: 1, defineGetter: 3, objSpread: 2,
           callSpread: 3, // callee + pre array + spread source
-          callMethod: null, optCallMethod: null, callFn: null, construct: null, // receiver/callee + any number of args
+          callMethod: null, optCallMethod: null, callFn: null, callFnThis: null, construct: null, // receiver/callee + any number of args
           objLit: null, arrLit: null, tplStrings: null, // variable length (objLit: key/value pairs; tplStrings: n cooked + n raw)
         };
         const want = arity[e.op];
@@ -4649,6 +4821,9 @@ function validateFunction(
         }
         if (want === null && e.op !== "objLit" && e.op !== "arrLit" && e.op !== "tplStrings" && e.args.length < 1) {
           err(`jsOp ${e.op} needs a receiver/callee arg`, e.loc);
+        }
+        if (e.op === "callFnThis" && e.args.length < 2) {
+          err("jsOp callFnThis needs a callee and receiver", e.loc);
         }
         if (e.op === "objLit" && e.args.length % 2 !== 0) {
           err("jsOp objLit takes key/value pairs", e.loc);

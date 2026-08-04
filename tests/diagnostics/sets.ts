@@ -20,9 +20,10 @@ function useBad(s: Set<boolean>): number {
   return s.size;
 }
 
-// Sets as union arms have no narrowing test — rejected like Map arms.
-function maybeSet(cond: boolean): Set<string> | undefined {
-  return undefined;
+// Set arms follow Map's rule: `Set | undefined` compiles (the unit tag
+// decides present-vs-absent), beside a DATA sibling the fence stands.
+function maybeSet(cond: boolean): Set<string> | string {
+  return cond ? new Set<string>() : "none";
 }
 
 // Sets as array elements: ScrArr has no set element kind.

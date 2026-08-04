@@ -120,6 +120,16 @@ function lowerExprInner(L: Lowerer, expr: ts.Expression): IrExpr {
     const chainRecv = L.chainRecvByNode.get(expr);
     if (chainRecv) return { ...chainRecv, loc };
 
+    // --external-types supplies CHECKER truth only. A value rooted in one
+    // of those declarations has no runtime implementation in scriptc, so
+    // every use fences at its expression instead of accidentally lowering
+    // as an ambient ReferenceError or a structural value. This keeps the
+    // rest of coverage measurable without overstating the host boundary.
+    const externalTypeSpecifier = L.externalTypeSpecifierOf(expr);
+    if (externalTypeSpecifier !== null) {
+      L.externalHostFence(externalTypeSpecifier, expr);
+    }
+
     if (ts.isNumericLiteral(expr)) {
       const value = Number(expr.text.replace(/_/g, ""));
       // Ask 4's representability input: a DECIMAL INTEGER source spelling
@@ -1101,7 +1111,10 @@ function lowerExprInner(L: Lowerer, expr: ts.Expression): IrExpr {
     if (ts.isNewExpression(expr)) return L.lowerNew(expr);
     if (ts.isAwaitExpression(expr)) {
       if (!L.ctx.isAsync) {
-        // tsc allows top-level await in ESNext modules; we don't (yet).
+        // A tsc-clean occurrence here is outside both an async function
+        // and an async module initializer. CommonJS/script files are
+        // normally rejected by tsc before lowering; keep the defensive
+        // boundary for malformed/upstream ASTs.
         L.unsupported("SC1090", expr, "top-level await (await outside async functions)");
       }
       const value = L.lowerExpr(expr.expression);
@@ -1725,6 +1738,9 @@ function lowerExprInner(L: Lowerer, expr: ts.Expression): IrExpr {
       // The lib fence's PROPERTY chokepoint: a stdlib-declared member that
       // no lowering above claimed ([1,2].entries, Math.SQRT2, Promise.all,
       // re.exec as a value, ...) reports SC2020 here.
+      L.fenceStaticResponseMember(expr, "read");
+      L.fenceStaticHeadersMember(expr, "read");
+      L.fenceStaticReadableStreamMember(expr, "read");
       L.stdlibMemberFence(expr);
       // The npm chokepoint: a member on a package-typed receiver in a
       // static build — attributed to the package, like every other site.
@@ -1803,6 +1819,14 @@ function lowerExprInner(L: Lowerer, expr: ts.Expression): IrExpr {
           expr,
           `reading the abstract property '${expr.name.text}' through a '${L.checker.typeToString(L.typeOf(expr.expression))}'-typed receiver (abstract property declarations are erased at runtime, so no shared slot exists — type the receiver as the concrete class, or declare an abstract getter instead)`,
         );
+      }
+      // Same story as the method-call catch-all: a poisoned class defers its
+      // real blocker until a reference asks for it, and this read is that
+      // reference. Flush before the generic fence so the offending FIELD is
+      // named instead of only "reading 'x' from a value of type 'C'".
+      {
+        const recvSym = L.typeOf(expr.expression).getSymbol();
+        if (recvSym) L.flushDeferred(recvSym);
       }
       L.unsupported(
         "SC1090",
@@ -2868,14 +2892,26 @@ export function lowerOptionalChain(L: Lowerer, expr: ts.CallExpression | ts.Prop
       }
     }
     const rest = def.arms.filter((a) => !isUnitType(a));
-    if (rest.length !== 1) {
+    if (rest.length === 0) {
       L.unsupported(
         "SC1090",
         expr,
-        `'?.' on '${L.fmt(receiver.type)}' (the guarded receiver is a sub-union; check a discriminant field first)`,
+        `'?.' on '${L.fmt(receiver.type)}' (every arm is a unit — there is no value to guard)`,
       );
     }
-    const narrowed = rest[0]!;
+    // ONE data arm: the guard extracts that arm's payload and the body sees
+    // the concrete type — the historic shape.
+    //
+    // SEVERAL data arms (`xs[i]?.field` — noUncheckedIndexedAccess types
+    // every indexed read `T | undefined`, and a discriminated-union T leaves
+    // all its arms behind): the body binds the union BOX itself, still
+    // carrying its unit arms, and the guard's job is only to answer whether
+    // the tag is one of them. Field reads inside the body lower to unionDisc
+    // over that union, which now skips the unit arms (they cannot arrive
+    // past the guard) — so no retag is needed and the box is simply
+    // retained, not consumed. A body that needs the concrete arm instead
+    // (a method call, a narrowing-dependent dispatch) meets its own fence.
+    const narrowed: IrType = rest.length === 1 ? rest[0]! : receiver.type;
     const id = `chain.${L.chainCounter++}`;
     const recvRef: IrExpr = { kind: "chainRecv", id, type: narrowed, loc: locOf(recvNode) };
 
@@ -3601,9 +3637,11 @@ export function lowerOptionalChain(L: Lowerer, expr: ts.CallExpression | ts.Prop
         // and the arm literals must BUILD as this element type).
         let srcNode: ts.Expression = el.expression;
         while (ts.isParenthesizedExpression(srcNode)) srcNode = srcNode.expression;
-        let src = ts.isConditionalExpression(srcNode)
-          ? lowerTernary(L, srcNode, type)
-          : L.lowerExpr(el.expression);
+        L.fenceStaticHeadersIteration(el.expression);
+        let src = L.lowerDynamicHeadersSpread(el.expression, type) ??
+          (ts.isConditionalExpression(srcNode)
+            ? lowerTernary(L, srcNode, type)
+            : L.lowerExpr(el.expression));
         // `[...someSet]`: a same-element Set drains into a fresh array in
         // insertion order (setIntrinsic toArray); the spread machinery
         // then copies like any array source.
@@ -3631,6 +3669,21 @@ export function lowerOptionalChain(L: Lowerer, expr: ts.CallExpression | ts.Prop
         // machinery below like any string[] source.
         if (src.type.kind === "string") {
           src = strCharsCall(L, src, locOf(el));
+        }
+        // `[...typedArray]`: represented typed arrays are dense numeric
+        // iterables, so drain their elements into the fresh number[] that
+        // the surrounding array literal will copy. In particular this is
+        // the Uint8Array-to-Array bridge (`[...u8]`), with element values
+        // read rather than backing bytes for the wider typed-array kinds.
+        if (src.type.kind === "bytes") {
+          src = {
+            kind: "bytesIntrinsic",
+            method: "toArray",
+            receiver: src,
+            args: [],
+            type: arrayOf(F64),
+            loc: locOf(el),
+          };
         }
         // A same-family array whose ELEMENT lifts (string[] into a
         // (string | symbol)[] literal — per-element wrap/width copy):
@@ -3858,17 +3911,40 @@ export function lowerOptionalChain(L: Lowerer, expr: ts.CallExpression | ts.Prop
    * dyn's String() for dyn operands — `{ [field]: v }` where field is a
    * checked-dynamic param). Values convert through the usual dyn boundary
    * (dynFrom's domain, functions box); a value with no dyn representation
-   * fences per property. Spreads, accessors, and methods stay fenced —
-   * none co-occur with the computed-key idiom in the wild. */
+   * fences per property. Spreads copy through dyn.assign in source order;
+   * accessors stay fenced. */
   export function lowerDynObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression): IrExpr {
     const loc = locOf(expr);
-    const fields: { key: IrExpr; value: IrExpr }[] = [];
+    let fields: { key: IrExpr; value: IrExpr }[] = [];
+    let acc: IrExpr | null = null;
+    const flushFields = (): void => {
+      if (fields.length === 0) return;
+      const chunk: IrExpr = { kind: "dynObjLit", fields, type: DYN, loc };
+      acc = acc === null
+        ? chunk
+        : { kind: "libCall", fn: "dyn.assign", args: [acc, chunk], type: DYN, loc };
+      fields = [];
+    };
     for (const prop of expr.properties) {
-      if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) {
+      if (ts.isSpreadAssignment(prop)) {
+        flushFields();
+        const source = L.coerceToExpected(L.lowerExpr(prop.expression), DYN);
+        if (source.type.kind !== "dyn") {
+          L.unsupported("SC1101", prop.expression, `spreading '${L.fmt(source.type)}' into a checked-dynamic object literal`);
+        }
+        acc ??= { kind: "dynObjLit", fields: [], type: DYN, loc };
+        acc = { kind: "libCall", fn: "dyn.assign", args: [acc, source], type: DYN, loc: locOf(prop) };
+        continue;
+      }
+      if (
+        !ts.isPropertyAssignment(prop) &&
+        !ts.isShorthandPropertyAssignment(prop) &&
+        !ts.isMethodDeclaration(prop)
+      ) {
         L.unsupported(
           "SC1090",
           prop,
-          "spreads, accessors, and methods in a runtime-keyed (computed-key) object literal",
+          "accessors in a runtime-keyed (computed-key) object literal",
         );
       }
       const name = prop.name;
@@ -3898,16 +3974,24 @@ export function lowerOptionalChain(L: Lowerer, expr: ts.CallExpression | ts.Prop
       } else {
         L.unsupported("SC1090", prop, "non-identifier property names");
       }
-      const valueExpr = ts.isShorthandPropertyAssignment(prop) ? (prop.name as ts.Identifier) : prop.initializer;
+      const valueExpr: ts.Node = ts.isMethodDeclaration(prop)
+        ? prop
+        : ts.isShorthandPropertyAssignment(prop)
+          ? (prop.name as ts.Identifier)
+          : prop.initializer;
       // Lambda values that fail to lower become trap closures (the
       // per-call fence granularity — fenceClosureProbe) so the object
       // still builds; everything else keeps the per-property fence below.
       let raw: IrExpr;
       const propDiagsBefore = L.diags.length;
       try {
+        const lowerValue = (): IrExpr =>
+          ts.isMethodDeclaration(prop)
+            ? (L.rejectThisInObjectMethod(prop.body ?? prop), L.lowerLambda(prop))
+            : L.lowerExpr(valueExpr as ts.Expression);
         raw =
-          fenceClosureProbe(L, valueExpr, undefined, () => L.lowerExpr(valueExpr)) ??
-          L.lowerExpr(valueExpr);
+          fenceClosureProbe(L, valueExpr, undefined, lowerValue) ??
+          lowerValue();
       } catch (err) {
         // A PURE member read a JS file cannot lower (a namespace object
         // in an export aggregate): the slot takes a boxed fence closure —
@@ -4003,7 +4087,8 @@ export function lowerOptionalChain(L: Lowerer, expr: ts.CallExpression | ts.Prop
       }
       fields.push({ key, value: v });
     }
-    return { kind: "dynObjLit", fields, type: DYN, loc };
+    flushFields();
+    return acc ?? { kind: "dynObjLit", fields: [], type: DYN, loc };
   }
 
 /** Spreading a source whose shape carries accessor slots: Node's copy
@@ -5544,6 +5629,46 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
     ts.forEachChild(node, (child) => rejectThisInObjectAccessor(L, child));
   }
 
+/** True when a string element read typed `string | undefined` (the
+   * noUncheckedIndexedAccess shape) can lower to charAt without any
+   * observable difference from JS. charAt answers "" where JS answers
+   * `undefined`, so exactly three parent shapes qualify — anything else
+   * (notably storing the read in a binding that is later compared with
+   * undefined) keeps the fence:
+   *   (a) `s[i]!` — the user ASSERTED non-undefined; the read inherits the
+   *       already-shipping out-of-range divergence of the non-nUIA path.
+   *   (b) `s[i] === "x"` / `!==` / `==` / `!=` against a NONEMPTY string
+   *       literal — JS-exact even out of range (`undefined === "x"` is
+   *       false, and so is `"" === "x"`). An EMPTY literal is rejected:
+   *       `s[i] === ""` is false in JS but true through charAt.
+   *   (c) `s[i] ?? ""` with the read on the LEFT — JS-exact, since charAt
+   *       already answers "" out of range. */
+  function strIndexUndefinedUnobservable(expr: ts.ElementAccessExpression): boolean {
+    let node: ts.Node = expr;
+    let parent: ts.Node | undefined = expr.parent;
+    while (parent !== undefined && ts.isParenthesizedExpression(parent)) {
+      node = parent;
+      parent = parent.parent;
+    }
+    if (parent === undefined) return false;
+    if (ts.isNonNullExpression(parent)) return true;
+    if (!ts.isBinaryExpression(parent)) return false;
+    const op = parent.operatorToken.kind;
+    if (
+      op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken
+    ) {
+      const other: ts.Expression | null =
+        parent.left === node ? parent.right : parent.right === node ? parent.left : null;
+      if (other === null) return false;
+      return ts.isStringLiteral(other) && other.text.length > 0;
+    }
+    if (op === ts.SyntaxKind.QuestionQuestionToken) {
+      return parent.left === node && ts.isStringLiteral(parent.right) && parent.right.text.length === 0;
+    }
+    return false;
+  }
+
 /** `a[i]` reads. Only f64 indices into array receivers are modeled; JS
    * string-key element access (`a["length"]`) and string indexing (`s[0]`
    * typechecks against the lib's index signature; use .charAt) stay out. */
@@ -5565,6 +5690,13 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
       const en = lowerEnumAccess(L, expr);
       if (en) return en;
     }
+    // Native Web handles use the same supported surface for bracket and dot
+    // spellings. Fence a statically-known unsupported key before the generic
+    // checked-dynamic element-read path can turn it into a runtime missing
+    // member.
+    L.fenceStaticResponseMember(expr, "read");
+    L.fenceStaticHeadersMember(expr, "read");
+    L.fenceStaticReadableStreamMember(expr, "read");
     // `globalThis[<expr>]` — the dynamic global probe (the harness's
     // conditional-globals sweep): a compiled binary's globals are
     // compile-time bindings, not runtime properties, and none of the
@@ -5818,12 +5950,29 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
         // out-of-range or fractional index where JS reads `undefined` —
         // SEMANTICS.md documents the divergence; in-range integer reads
         // (the loop pattern) are JS-exact. Under noUncheckedIndexedAccess
-        // the read types `string | undefined`, which charAt cannot honor —
-        // fenced.
+        // the read types `string | undefined`, which charAt cannot honor in
+        // general — a stored `const c = s[i]` really can be observed as
+        // undefined, and unlike an array element read there is no trap to
+        // make the difference loud (charAt answers ""), so lowering it to a
+        // bare string would silently falsify the very check nUIA exists to
+        // make meaningful. The read is admitted only where the `undefined`
+        // is UNOBSERVABLE — the three parent shapes
+        // strIndexUndefinedUnobservable names — and stays fenced otherwise.
         const index = L.lowerExpr(expr.argumentExpression);
-        if (index.type.kind === "f64" && L.mapTypeOf(L.typeOf(expr))?.kind === "string") {
+        const resT = L.mapTypeOf(L.typeOf(expr));
+        const stringish =
+          resT?.kind === "string" || (resT !== null && resT !== undefined && nullableStringType(L, resT));
+        if (index.type.kind === "f64" && stringish &&
+            (resT?.kind === "string" || strIndexUndefinedUnobservable(expr))) {
           const recv = L.lowerExpr(expr.expression);
-          return { kind: "strIntrinsic", method: "charAt", receiver: recv, args: [index], type: STRING, loc: locOf(expr) };
+          return {
+            kind: "strIntrinsic",
+            method: resT?.kind === "string" ? "charAt" : "indexCharAt",
+            receiver: recv,
+            args: [index],
+            type: STRING,
+            loc: locOf(expr),
+          };
         }
         L.unsupported(
           "SC1090",
@@ -8674,7 +8823,7 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       // 55), then the overflow map's live keys. Other receivers keep the
       // fence: fixed shapes want the literal folds above, and there is no
       // runtime key table to ask.
-      const rIn = lowerRuntimeKeyIn(L, expr, loc);
+      const rIn = lowerRuntimeKeyPresence(L, expr.left, expr.right, loc);
       if (rIn) return rIn;
       // A runtime key over a CHECKED-DYNAMIC receiver (`name in
       // agent.sockets` — both sides computed; the checker may type the
@@ -8891,14 +9040,25 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
    * slots answer their per-value tag test) and then the overflow map's
    * live keys. Null when the pair is outside that shape (the caller keeps
    * its fence). */
-  function lowerRuntimeKeyIn(L: Lowerer, expr: ts.BinaryExpression, loc: SrcLoc): IrExpr | null {
-    if (L.mapTypeOf(L.typeOf(expr.left))?.kind !== "string") return null;
-    const recvT = L.mapTypeOf(L.typeOf(expr.right));
+  /** Takes the key/receiver NODES rather than the binary expression so the
+   * `Object.hasOwn(o, k)` call form can reach it too — those two spellings
+   * differ only on the prototype chain, which a record has none of, so one
+   * helper answers both. `recvFirst` selects the source evaluation order:
+   * `k in o` evaluates the key first, `Object.hasOwn(o, k)` the object. */
+  export function lowerRuntimeKeyPresence(
+    L: Lowerer,
+    keyNode: ts.Expression,
+    recvNode: ts.Expression,
+    loc: SrcLoc,
+    recvFirst = false,
+  ): IrExpr | null {
+    if (L.mapTypeOf(L.typeOf(keyNode))?.kind !== "string") return null;
+    const recvT = L.mapTypeOf(L.typeOf(recvNode));
     if (recvT?.kind !== "record") return null;
     const shape = L.shapes.get(recvT.shapeId);
     if (!shape?.indexValue || shape.tuple) return null;
-    const keyIr = L.lowerExprExpecting(expr.left, STRING);
-    const recv = L.lowerExprExpecting(expr.right, recvT);
+    const keyIr = L.lowerExprExpecting(keyNode, STRING);
+    const recv = L.lowerExprExpecting(recvNode, recvT);
     const hkey = `haskey:${recvT.shapeId}`;
     let helper = L.widthHelpers.get(hkey);
     if (!helper) {
@@ -8976,7 +9136,25 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
         loc,
       });
     }
-    return { kind: "call", callee: helper, args: [keyIr, recv], type: BOOL, loc };
+    if (!recvFirst) return { kind: "call", callee: helper, args: [keyIr, recv], type: BOOL, loc };
+
+    // Object.hasOwn evaluates receiver before key, while the shared helper's
+    // ABI is (key, record). Snapshot both in source order: even a pure local
+    // read is not stable across the other argument's side effects.
+    const recvLocal = L.declareHiddenLocal("%hasOwnRecv", recvT);
+    const keyLocal = L.declareHiddenLocal("%hasOwnKey", STRING);
+    const recvRef: IrExpr = { kind: "varRef", localId: recvLocal.id, type: recvT, loc };
+    const keyRef: IrExpr = { kind: "varRef", localId: keyLocal.id, type: STRING, loc };
+    return {
+      kind: "seqExpr",
+      stmts: [
+        { kind: "varDecl", localId: recvLocal.id, init: recv, loc },
+        { kind: "varDecl", localId: keyLocal.id, init: keyIr, loc },
+      ],
+      result: { kind: "call", callee: helper, args: [keyRef, recvRef], type: BOOL, loc },
+      type: BOOL,
+      loc,
+    };
   }
 
 /** A regex literal `/ab+c/gi` → regexLit (interned per (pattern, flags)
@@ -9509,7 +9687,10 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
    * and `switch (r.kind)` work without dedicated test nodes. Anything else
    * on a union receiver is rejected specifically (narrow first). */
   export function lowerUnionProperty(L: Lowerer, expr: ts.PropertyAccessExpression): IrExpr | null {
-    if (expr.questionDotToken) return null;
+    // A chain-handled `?.` reaches here as the BODY of an optChain whose
+    // receiver kept several data arms: the guard already proved the tag is
+    // not a unit, so the field read is an ordinary unionDisc over the box.
+    if (expr.questionDotToken && !L.chainHandled.has(expr)) return null;
     const receiverIr = L.mapTypeOf(L.typeOf(expr.expression));
     if (receiverIr?.kind !== "union") return null;
     // Lower the receiver FIRST and read its actual IR union: a partially
@@ -9546,13 +9727,34 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       return null;
     }
     if (value.type.kind !== "union") {
-      throw new Error("lowerer bug: union-typed receiver lowered to a non-union");
+      // The checker calls the receiver a union while its VALUE lowered to
+      // ONE concrete thing. The dyn and record spellings above are the
+      // historic cases; dropping uninhabited arms (`T & { kind: "a" }`
+      // reduces every non-matching arm to an empty intersection) adds more,
+      // because a union that loses all but one arm maps to that arm
+      // directly. DECLINE instead of asserting: the caller's ordinary
+      // member-read paths handle a concrete receiver, and if none does the
+      // read meets a real fence. An ICE here would turn a supported
+      // narrowing into a crashed compile.
+      return null;
     }
     const def = L.unions.get(value.type.unionId);
     if (!def) throw new Error(`lowerer bug: unknown union ${value.type.unionId}`);
     const field = expr.name.text;
     let common: IrType | null = null;
+    let dataArms = 0;
     for (const arm of def.arms) {
+      // UNIT arms are unreachable at a field read. tsc rejects reading a
+      // member off a possibly-nullish value (TS2532/TS18048), so arriving
+      // here means it already proved the receiver non-nullish — either by
+      // narrowing or because this is an optional chain's BODY, where the
+      // guard has answered and only the data arms can flow. The lowered
+      // value still carries the full union (the box is what it is), so the
+      // switch simply has no case for a tag that cannot arrive. Skipping
+      // them is what lets `xs[i]?.kind` compile at all, since
+      // noUncheckedIndexedAccess makes every indexed read `T | undefined`.
+      if (isUnitType(arm)) continue;
+      dataArms++;
       let ft: IrType | undefined;
       if (arm.kind === "record") {
         ft = L.shapes.get(arm.shapeId)?.fields.find((f) => f.name === field)?.type;
@@ -9565,7 +9767,7 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       }
       common = ft;
     }
-    if (common) {
+    if (common && dataArms > 0) {
       return {
         kind: "unionDisc",
         unionId: value.type.unionId,

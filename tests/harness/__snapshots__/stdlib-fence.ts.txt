@@ -98,114 +98,87 @@ stdlib-fence.ts:25:12 - error SC2020: 'new Proxy' is part of the standard librar
   24 | const wm = new WeakMap();
   25 | const px = new Proxy({ a: 1 }, {});
      |            ^~~~~~~~~~~~~~~~~~~~~~~
-  26 | const buf = new ArrayBuffer(8);
+  26 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
 
   hint: property-access metaprogramming has no static lowering (every property read must resolve at compile time)
 
-stdlib-fence.ts:26:7 - error SC2020: 'ArrayBuffer' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:26:12 - error SC2020: 'new Set(values)' is part of the standard library types but has no scriptc lowering yet
 
   25 | const px = new Proxy({ a: 1 }, {});
-  26 | const buf = new ArrayBuffer(8);
-     |       ^~~
-  27 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
-
-  hint: no free-standing ArrayBuffer value exists — typed arrays own their storage (new Uint8Array(n) allocates; new Uint8Array(new ArrayBuffer(n)) erases the buffer into the view)
-
-stdlib-fence.ts:26:13 - error SC2020: 'new ArrayBuffer' is part of the standard library types but has no scriptc lowering yet
-
-  25 | const px = new Proxy({ a: 1 }, {});
-  26 | const buf = new ArrayBuffer(8);
-     |             ^~~~~~~~~~~~~~~~~~
-  27 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
-
-  hint: no free-standing ArrayBuffer value exists — typed arrays own their storage: allocate the view directly (new Uint8Array(n)), or erase a fresh buffer into one (new Uint8Array(new ArrayBuffer(n)), new DataView(new ArrayBuffer(n), ...))
-
-stdlib-fence.ts:27:12 - error SC2020: 'new Set(values)' is part of the standard library types but has no scriptc lowering yet
-
-  26 | const buf = new ArrayBuffer(8);
-  27 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
+  26 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
      |            ^~~~~~~~~~~~~~~~~~~~~~~~
-  28 | // (new Error / TypeError / RangeError / SyntaxError now LOWER — the error
+  27 | // (new ArrayBuffer(n) now LOWERS — a buffer and its u8 views share one
 
   hint: construct the Set empty and add() each value — only an array of already-legal elements (string or number) seeds a Set
 
-stdlib-fence.ts:31:7 - error SC2020: 'AggregateError' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:32:7 - error SC2020: 'AggregateError' is part of the standard library types but has no scriptc lowering yet
 
-  30 | // and the unlowered members of lowered error objects.)
-  31 | const agg = new AggregateError([]);
+  31 | // and the unlowered members of lowered error objects.)
+  32 | const agg = new AggregateError([]);
      |       ^~~
-  32 | const stack = new Error("boom").stack;
+  33 | const stack = new Error("boom").stack;
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:31:13 - error SC2020: 'new AggregateError' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:32:13 - error SC2020: 'new AggregateError' is part of the standard library types but has no scriptc lowering yet
 
-  30 | // and the unlowered members of lowered error objects.)
-  31 | const agg = new AggregateError([]);
+  31 | // and the unlowered members of lowered error objects.)
+  32 | const agg = new AggregateError([]);
      |             ^~~~~~~~~~~~~~~~~~~~~~
-  32 | const stack = new Error("boom").stack;
+  33 | const stack = new Error("boom").stack;
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:32:15 - error SC2020: 'Error.stack' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:33:15 - error SC2020: 'Error.stack' is part of the standard library types but has no scriptc lowering yet
 
-  31 | const agg = new AggregateError([]);
-  32 | const stack = new Error("boom").stack;
+  32 | const agg = new AggregateError([]);
+  33 | const stack = new Error("boom").stack;
      |               ^~~~~~~~~~~~~~~~~~~~~~~
-  33 | 
+  34 | 
 
   hint: stack traces are not captured (frames would need runtime bookkeeping); name, message, and toString() are available
 
-stdlib-fence.ts:35:15 - error SC2020: 'Math.SQRT2' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:36:15 - error SC2020: 'Math.SQRT2' is part of the standard library types but has no scriptc lowering yet
 
-  34 | // Unlowered members on lowered containers.
-  35 | const sqrt2 = Math.SQRT2;
+  35 | // Unlowered members on lowered containers.
+  36 | const sqrt2 = Math.SQRT2;
      |               ^~~~~~~~~~
-  36 | // (n-ary Math.min/max LOWER now — the variadic battery lives in the
+  37 | // (n-ary Math.min/max LOWER now — the variadic battery lives in the
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:38:17 - error SC2020: 'Math.min' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:39:17 - error SC2020: 'Math.min' is part of the standard library types but has no scriptc lowering yet
 
-  37 | // corpus; the mixed spread/positional list is the form that stays fenced.)
-  38 | const clamped = Math.min(1, ...[2, 3]);
+  38 | // corpus; the mixed spread/positional list is the form that stays fenced.)
+  39 | const clamped = Math.min(1, ...[2, 3]);
      |                 ^~~~~~~~
-  39 | const entries = [1, 2].entries();
+  40 | const entries = [1, 2].entries();
 
   hint: Math.min lowers with any number of plain arguments or ONE number[] spread — mixed spread/positional lists don't: spread a single array (Math.min(...xs))
 
-stdlib-fence.ts:39:7 - error SC2020: 'ArrayIterator<[number, number]>' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:40:7 - error SC2020: 'ArrayIterator<[number, number]>' is part of the standard library types but has no scriptc lowering yet
 
-  38 | const clamped = Math.min(1, ...[2, 3]);
-  39 | const entries = [1, 2].entries();
+  39 | const clamped = Math.min(1, ...[2, 3]);
+  40 | const entries = [1, 2].entries();
      |       ^~~~~~~
-  40 | const arrAt = [1, 2].at(0);
+  41 | const arrAt = [1, 2].at(0);
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:39:17 - error SC2020: 'number[].entries' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:40:17 - error SC2020: 'number[].entries' is part of the standard library types but has no scriptc lowering yet
 
-  38 | const clamped = Math.min(1, ...[2, 3]);
-  39 | const entries = [1, 2].entries();
+  39 | const clamped = Math.min(1, ...[2, 3]);
+  40 | const entries = [1, 2].entries();
      |                 ^~~~~~~~~~~~~~
-  40 | const arrAt = [1, 2].at(0);
+  41 | const arrAt = [1, 2].at(0);
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:41:14 - error SC2020: 'string.normalize' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:42:14 - error SC2020: 'string.normalize' is part of the standard library types but has no scriptc lowering yet
 
-  40 | const arrAt = [1, 2].at(0);
-  41 | const norm = "abc".normalize();
+  41 | const arrAt = [1, 2].at(0);
+  42 | const norm = "abc".normalize();
      |              ^~~~~~~~~~~~~~~
-  42 | const limited = "a,b,c".split(",", 2); // the string-separator split lowers; the limit form stays fenced
-
-  hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
-
-stdlib-fence.ts:42:17 - error SC2020: '.split with 2 arguments on strings' is part of the standard library types but has no scriptc lowering yet
-
-  41 | const norm = "abc".normalize();
-  42 | const limited = "a,b,c".split(",", 2); // the string-separator split lowers; the limit form stays fenced
-     |                 ^~~~~~~~~~~~~~~~~~~~~
   43 | const fixed = (1.5).toFixed(); // digit-free toFixed lowers now (the static ties-up integer)
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)

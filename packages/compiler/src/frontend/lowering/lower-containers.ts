@@ -6,12 +6,103 @@ import * as ts from "../ts7/adapter.js";
 import type { Lowerer } from "./lowerer.js";
 import { BOOL, BYTES_U8, CAUGHT, DYN, F64, IrBytesElem, IrBytesIntrinsicMethod, IrExpr, IrFunction, IrLocal, IrMapIntrinsicMethod, IrParam, IrRecordShape, IrSetIntrinsicMethod, IrStmt, IrType, JSVAL, STRING, SrcLoc, UNDEFINED_T, VOID, arrayOf, bytesOf, funcOf, isRefCounted, isSupportedIndexValue, isUnitType, typeEquals } from "../../ir/nodes.js";
 import { ARRAY_METHODS, MAP_METHODS, SET_COMBINE_METHODS, SET_METHODS, STR_METHODS } from "./surfaces.js";
-import { isRequireMainFilename, lowerDynObjectLiteral, probeLower, pureReemittable } from "./lower-exprs.js";
+import { droppableStatic, isRequireMainFilename, lowerDynObjectLiteral, probeLower, pureReemittable } from "./lower-exprs.js";
 import { forOfVarTarget, lowerDestructuringAssign } from "./lower-stmts.js";
 import { isJsSourceFile, locOf } from "../program.js";
 import { DYN_DISPATCH_METHODS, islandPrimitiveExit } from "./lower-calls.js";
 import { typeKey } from "../types.js";
 import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
+
+/** Lower an expression whose checker type is statically `undefined`/`void`.
+ * Optional builtin arguments use this before their ordinary expected-type
+ * coercion so every equivalent spelling (`undefined`, `void 0`, a typed
+ * binding, or an effectful call returning undefined) selects the default.
+ * An effectful `void e` is exact in this context: evaluate e, then produce
+ * undefined, instead of hitting value-position void's general fence. */
+function lowerStaticallyUndefinedArg(L: Lowerer, node: ts.Expression): IrExpr | null {
+  const peelErasableWrappers = (value: ts.Expression): ts.Expression => {
+    let expr = value;
+    while (
+      ts.isParenthesizedExpression(expr) ||
+      ts.isAsExpression(expr) ||
+      ts.isTypeAssertion(expr) ||
+      ts.isSatisfiesExpression(expr)
+    ) {
+      expr = expr.expression;
+    }
+    return expr;
+  };
+  let expr = node;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (
+    (L.typeOf(expr).flags &
+      (ts.TypeFlags.Undefined | ts.TypeFlags.Void)) ===
+    0
+  ) {
+    return null;
+  }
+  // TypeScript erases `as`, angle-bracket assertions, and `satisfies`.
+  // Peel them only for the void recognition: a non-void assertion still
+  // lowers through the ordinary path below, preserving the checked-dynamic
+  // cast discipline. Nested voids add no effects of their own, so the one
+  // innermost operand carries the complete runtime evaluation.
+  expr = peelErasableWrappers(expr);
+  let sawVoid = false;
+  while (ts.isVoidExpression(expr)) {
+    sawVoid = true;
+    expr = peelErasableWrappers(expr.expression);
+  }
+  if (sawVoid) {
+    // The caller discards this token before producing the parameter
+    // default, so the operand itself carries exactly the required effects;
+    // no bare undefined value needs to enter the IR.
+    return L.lowerExpr(expr);
+  }
+  return L.lowerExpr(node);
+}
+
+/** Preserve a statically-undefined argument's effects, then answer the
+ * optional parameter's already-lowered default value. */
+function defaultAfterUndefined(value: IrExpr, defaultValue: IrExpr): IrExpr {
+  if (droppableStatic(value)) return defaultValue;
+  return {
+    kind: "seqExpr",
+    stmts: [{ kind: "exprStmt", expr: value, loc: value.loc }],
+    result: defaultValue,
+    type: defaultValue.type,
+    loc: value.loc,
+  };
+}
+
+function lowerOptionalDefaultArg(
+  L: Lowerer,
+  node: ts.Expression,
+  expected: IrType,
+  defaultValue: IrExpr,
+): IrExpr {
+  const undefinedArg = lowerStaticallyUndefinedArg(L, node);
+  return undefinedArg
+    ? defaultAfterUndefined(undefinedArg, defaultValue)
+    : L.lowerExprExpecting(node, expected);
+}
+
+function lowerSplitLimit(L: Lowerer, node: ts.Expression): IrExpr {
+  const loc = locOf(node);
+  const unlimited: IrExpr = { kind: "numLit", value: 4294967295, type: F64, loc };
+  const undefinedArg = lowerStaticallyUndefinedArg(L, node);
+  if (undefinedArg) return defaultAfterUndefined(undefinedArg, unlimited);
+  const value = L.lowerExpr(node);
+  if (value.type.kind === "f64") return value;
+  if (value.type.kind === "union") {
+    const def = L.unions.get(value.type.unionId);
+    const numberTag = L.armTag(value.type.unionId, F64);
+    const undefinedTag = L.armTag(value.type.unionId, UNDEFINED_T);
+    if (def?.arms.length === 2 && numberTag >= 0 && undefinedTag >= 0) {
+      return { kind: "nullish", left: value, right: unlimited, type: F64, loc };
+    }
+  }
+  return L.coerceToExpected(value, F64);
+}
 
 /** Ambient array method calls. `push`/`pop`/`indexOf`/`includes`/`join`
    * lower to arrIntrinsic; the HOF family — `map`/`filter`/`forEach`/
@@ -110,7 +201,83 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
         elem = receiver.type.elem;
       }
     }
-    if (name === "sort") return lowerArraySortCall(L, call, access, elem, receiverIr);
+    if (name === "sort" || name === "toSorted") {
+      return lowerArraySortCall(L, call, access, elem, receiverIr);
+    }
+    if (name === "toReversed") {
+      if (call.arguments.length !== 0) {
+        L.noLowering(`.toReversed with ${call.arguments.length} arguments`, call);
+      }
+      return {
+        kind: "arrIntrinsic",
+        method: "toReversed",
+        receiver: L.lowerExpr(access.expression),
+        args: [],
+        type: receiverIr,
+        loc,
+      };
+    }
+    if (name === "with") {
+      if (call.arguments.length !== 2 || call.arguments.some(ts.isSpreadElement)) {
+        L.noLowering(`.with with ${call.arguments.length} arguments`, call);
+      }
+      const receiver = L.lowerExpr(access.expression);
+      const index = L.lowerExprExpecting(call.arguments[0]!, F64);
+      const value = L.coerceInto(
+        call.arguments[1]!,
+        L.lowerExpr(call.arguments[1]!),
+        elem,
+      );
+      return {
+        kind: "arrIntrinsic",
+        method: "with",
+        receiver,
+        args: [index, value],
+        type: receiverIr,
+        loc,
+      };
+    }
+    if (name === "toSpliced") {
+      if (call.arguments.some(ts.isSpreadElement)) {
+        L.unsupported("SC1090", call, "spread arguments to Array.toSpliced");
+      }
+      const receiver = L.lowerExpr(access.expression);
+      const start = call.arguments[0]
+        ? L.lowerExprExpecting(call.arguments[0], F64)
+        : { kind: "numLit" as const, value: 0, type: F64, loc };
+      const deleteCountDefault: IrExpr = {
+        kind: "numLit",
+        value: NaN,
+        type: F64,
+        loc,
+      };
+      const deleteCount =
+        call.arguments.length === 0
+          ? { kind: "numLit" as const, value: 0, type: F64, loc }
+          : call.arguments[1]
+            ? lowerOptionalDefaultArg(
+                L,
+                call.arguments[1],
+                F64,
+                deleteCountDefault,
+              )
+            : { kind: "numLit" as const, value: Infinity, type: F64, loc };
+      const items: IrExpr = {
+        kind: "arrayLit",
+        elems: call.arguments.slice(2).map((arg) =>
+          L.coerceInto(arg, L.lowerExpr(arg), elem)),
+        type: receiverIr,
+        loc,
+      };
+      return {
+        kind: "arrIntrinsic",
+        method: "toSpliced",
+        receiver,
+        args: [start, deleteCount, items],
+        type: receiverIr,
+        loc,
+      };
+    }
 
     // The lib declares wider call forms than the lowered surface —
     // indexOf/includes take a fromIndex, join's separator is optional, the
@@ -158,7 +325,10 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
         ? call.arguments[0]!
         : null;
       if (name === "push" && spreadArg && ts.isSpreadElement(spreadArg)) {
-        let src = L.lowerExpr(spreadArg.expression);
+        // An inline array LITERAL spread (`a.push(...[x, y])`) types as a
+        // TUPLE, which no same-element check can accept — lower it against the
+        // receiver's array type so the literal takes that shape directly.
+        let src = pushSpreadSource(L, spreadArg.expression, elem);
         // `a.push(...someSet)`: a same-element Set drains first
         // (setIntrinsic toArray — insertion order), then appends.
         if (src.type.kind === "set" && typeEquals(src.type.elem, elem)) {
@@ -172,6 +342,50 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
           );
         }
         return { kind: "arrIntrinsic", method: "pushSpread", receiver, args: [src], type: F64, loc };
+      }
+      // `a.push(x, ...ys, z)` — a MIXED argument list. The sole-spread fast
+      // path above appends without an intermediate allocation, but the moment
+      // a fixed argument joins the spread it declined and the SpreadElement
+      // node reached the generic argument map below, where it hit the
+      // catch-all UNSUPPORTED_EXPR table and printed "spread arguments are
+      // not supported yet". Nothing about push is fixed-arity — it is
+      // variadic by definition — so the message was a misnomer.
+      //
+      // Desugar by GATHERING the whole argument list into one fresh array
+      // literal (arrayLit already carries a `spreads` index mask), then
+      // appending that with the same pushSpread intrinsic. Gathering, rather
+      // than a sequence of push/pushSpread calls on the receiver, is what
+      // makes `a.push(x, ...a)` JS-exact: JS evaluates every argument — and
+      // iterates spread sources to completion — BEFORE any append, so the
+      // spread must see the PRE-push array. An in-place append sequence would
+      // let the first append be visible to the second spread's length
+      // snapshot.
+      if (name === "push" && call.arguments.some((a) => ts.isSpreadElement(a))) {
+        const elems: IrExpr[] = [];
+        const spreads: number[] = [];
+        for (const a of call.arguments) {
+          if (ts.isSpreadElement(a)) {
+            let src = pushSpreadSource(L, a.expression, elem);
+            // A same-element Set drains to an array first (insertion order),
+            // matching the sole-spread path's rule.
+            if (src.type.kind === "set" && typeEquals(src.type.elem, elem)) {
+              src = { kind: "setIntrinsic", method: "toArray", receiver: src, args: [], type: arrayOf(src.type.elem), loc };
+            }
+            if (!typeEquals(src.type, receiverIr)) {
+              L.unsupported(
+                "SC1090",
+                a,
+                `pushing a spread of '${L.fmt(src.type)}' onto a '${L.fmt(receiverIr)}' array (only a same-element-type array spreads)`,
+              );
+            }
+            spreads.push(elems.length);
+            elems.push(src);
+            continue;
+          }
+          elems.push(L.lowerExprExpecting(a, elem));
+        }
+        const gathered: IrExpr = { kind: "arrayLit", elems, spreads, type: arrayOf(elem), loc };
+        return { kind: "arrIntrinsic", method: "pushSpread", receiver, args: [gathered], type: F64, loc };
       }
       // Pushed values flow into the element slot like an assignment would:
       // union-element arrays wrap plain arm values (coerceInto is inert
@@ -479,12 +693,57 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
         "'.map()' with a callback returning 'unknown'-typed values (the result array has no static element type — annotate the callback's return)",
       );
     }
-    if (method === "filter" && fnRet.kind !== "bool") L.badType(argNode, L.typeOf(argNode));
+    // JS applies ToBoolean to whatever the predicate answers, so a non-bool
+    // result is not an error — the filter loop wraps the call in the same
+    // toBool an `if` statement would apply. Kinds with no ToBoolean — void,
+    // and the island/dyn shapes whose truthiness needs the engine — keep the
+    // fence, and a union predicate needs its per-arm truthy helper.
+    if (method === "filter" && !filterPredicateOk(L, fnRet)) {
+      L.badType(argNode, L.typeOf(argNode));
+    }
+    if (method === "filter" && fnRet.kind === "union") L.requireTruthyUnion(fnRet.unionId, argNode);
     const helper = arrayHofHelper(L, method, elem, fnRet, arity, loc);
     const resultType: IrType =
       method === "map" ? arrayOf(fnRet) : method === "filter" ? arrayOf(elem) : VOID;
     return { kind: "call", callee: helper, args: [receiver, fnArg], type: resultType, loc };
   }
+
+/** The predicate result kinds `.filter()` accepts. JS applies ToBoolean to
+ * whatever the callback answers, so a bool is not required: the scalars and
+ * the reference kinds have constant or by-value answers, and a union is fine
+ * when every arm does (requireTruthyUnion's domain). void has no value at
+ * all, and dyn/jsval truthiness needs the embedded engine — both stay out. */
+function filterPredicateOk(L: Lowerer, ret: IrType): boolean {
+  if (ret.kind === "bool") return true;
+  if (ret.kind === "void" || ret.kind === "dyn" || ret.kind === "jsval" || ret.kind === "caught") return false;
+  if (ret.kind === "union") {
+    const def = L.unions.get(ret.unionId);
+    return def !== undefined && def.arms.every((a) => a.kind !== "dyn" && a.kind !== "caught");
+  }
+  return true;
+}
+
+/** The filter loop's condition: the predicate's result put through JS
+ * ToBoolean. A bool answer is already the condition; everything else takes
+ * the same `toBool` wrapper an `if` statement would apply (a union answer
+ * routes through its interned per-arm truthy helper). */
+function filterCond(call: IrExpr, fnRet: IrType, loc: SrcLoc): IrExpr {
+  if (fnRet.kind === "bool") return call;
+  // A unit-only answer is constantly falsy; the call still runs for effects.
+  if (isUnitType(fnRet)) {
+    return {
+      kind: "seqExpr",
+      stmts: [{ kind: "exprStmt", expr: call, loc }],
+      result: { kind: "boolLit", value: false, type: BOOL, loc },
+      type: BOOL,
+      loc,
+    };
+  }
+  // filterPredicateOk already rejected the arms with no native ToBoolean
+  // (dyn/caught), which is exactly what requireTruthyUnion checks — and it
+  // did so at the call site, where a real node exists for the diagnostic.
+  return { kind: "toBool", operand: call, type: BOOL, loc };
+}
 
 /** Interned synthetic loop function for one (method, elem, fnRet, arity)
    * combo. Named `%arr.<method>.<n>` ('%' keeps it out of the user
@@ -517,7 +776,7 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
     access: ts.PropertyAccessExpression,): IrExpr | null {
     if (L.chainBlocked(access, call)) return null;
     const name = access.name.text;
-    if (name !== "slice" && name !== "map") return null;
+    if (name !== "slice" && name !== "map" && name !== "flatMap") return null;
     if (!L.isStdlibMember(access)) return null;
     const receiverIr = L.mapTypeOf(L.typeOf(access.expression));
     if (receiverIr?.kind !== "record") return null;
@@ -570,6 +829,13 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
         if (args[i]!.type.kind !== "f64") L.badType(call.arguments[i]!, L.typeOf(call.arguments[i]!));
       }
       return { kind: "arrIntrinsic", method: "slice", receiver: snapshot, args, type: arrayOf(snapshotElem), loc };
+    }
+    if (name === "flatMap") {
+      // The read-only array methods never write, so the positions snapshot
+      // into a fresh array and the ordinary array machinery runs over it —
+      // slice and map already did this. Reuse lowerArrayFlatMapCall against
+      // the snapshot rather than duplicating its array-arm fence.
+      return lowerArrayFlatMapCall(L, call, access, snapshotElem, snapshot);
     }
     // map
     if (call.arguments.length !== 1) {
@@ -812,7 +1078,9 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
           { kind: "varDecl", localId: "v.0", init: getElem, loc },
           {
             kind: "if",
-            cond: callF(ref("v.0", elem)),
+            // ToBoolean over the predicate's answer — inert when it already
+            // returned bool, the per-union helper when it returned a union.
+            cond: filterCond(callF(ref("v.0", elem)), fnRet, loc),
             then: [push(arrT, ref("v.0", elem))],
             else_: null,
             loc,
@@ -1102,9 +1370,12 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
    * — fenced. */
   export function lowerArrayFlatMapCall(L: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,
-    elem: IrType,): IrExpr {
+    elem: IrType,
+    /** The tuple path passes its positional snapshot: the receiver is
+     * already a fresh array, so it must not be lowered a second time. */
+    receiverOverride?: IrExpr,): IrExpr {
     const loc = locOf(call);
-    const receiver = L.lowerExpr(access.expression);
+    const receiver = receiverOverride ?? L.lowerExpr(access.expression);
     const arrT = arrayOf(elem);
     const argNode = call.arguments[0];
     if (!argNode) L.unsupported("SC1090", call, "this call form"); // tsc-guarded
@@ -1375,46 +1646,51 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
     return name;
   }
 
-/** `a.sort(cmp)` — in-place, returns the receiver (JS's `this`), desugared
-   * to an interned synthetic function like the other array HOFs. The loop
-   * is a binary-free INSERTION sort: stable (equal-comparing elements keep
-   * their source order, which is what Node's stable TimSort produces for
-   * any consistent comparator) and JS-faithful on the comparator contract —
-   * an element moves left only while cmp(left, v) > 0, so a NaN or 0
-   * result holds position exactly like the spec's "treat as equal". The
-   * SEQUENCE of comparator calls differs from V8's TimSort (SEMANTICS.md);
-   * results are identical for consistent comparators. The comparator-less
-   * form lowers for STRING elements only — JS's default converts every
-   * element to string and compares UTF-16 units, which for strings is the
-   * relational operator the compiler already has (an interned synthesized
-   * comparator); for numbers that default is the notorious string sort
-   * ([10, 9, 1] → [1, 10, 9]), deliberately fenced toward an explicit
+/** `a.sort(cmp)` / `a.toSorted(cmp)`, desugared to an interned synthetic
+   * function like the other array HOFs. sort mutates and returns the receiver;
+   * toSorted takes its shallow snapshot INSIDE the helper, after the receiver
+   * and comparator expressions have both been evaluated, then sorts and
+   * returns that copy without touching the receiver. The loop is a
+   * binary-free INSERTION sort: stable (equal-comparing elements keep their
+   * source order, which is what Node's stable TimSort produces for any
+   * consistent comparator) and JS-faithful on the comparator contract — an
+   * element moves left only while cmp(left, v) > 0, so a NaN or 0 result holds
+   * position exactly like the spec's "treat as equal". The SEQUENCE of
+   * comparator calls differs from V8's TimSort (SEMANTICS.md); results are
+   * identical for consistent comparators. The comparator-less form lowers for
+   * STRING elements only — JS's default converts every element to string and
+   * compares UTF-16 units, so the interned synthesized comparator selects the
+   * runtime's code-unit ordering rather than scriptc's documented code-point
+   * relational operators. For numbers that default is the notorious string
+   * sort ([10, 9, 1] → [1, 10, 9]), deliberately fenced toward an explicit
    * comparator. */
   export function lowerArraySortCall(L: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,
     elem: IrType,
     arrT: IrType & { kind: "array" },): IrExpr {
     const loc = locOf(call);
+    const method = access.name.text === "toSorted" ? "toSorted" : "sort";
+    const copyFirst = method === "toSorted";
     if (call.arguments.length === 0 && elem.kind === "string") {
       const receiver = L.lowerExpr(access.expression);
       const cmp = defaultStringCmpHelper(L, loc);
       const fnT = funcOf([STRING, STRING], F64);
-      const key = `sort:${typeKey(STRING)}:2`;
+      const key = `${method}:${typeKey(STRING)}:2`;
       let helper = L.arrHofHelpers.get(key);
       if (!helper) {
-        helper = `%arr.sort.${L.arrHofHelpers.size}`;
+        helper = `%arr.${method}.${L.arrHofHelpers.size}`;
         L.arrHofHelpers.set(key, helper);
-        L.liftedFns.push(buildArraySortFn(helper, STRING, 2, loc));
+        L.liftedFns.push(buildArraySortFn(helper, STRING, 2, copyFirst, null, loc));
       }
       const fnArg: IrExpr = { kind: "closure", fnName: cmp, captures: [], type: fnT, loc };
       return { kind: "call", callee: helper, args: [receiver, fnArg], type: arrT, loc };
     }
     if (call.arguments.length !== 1) {
       L.noLowering(
-        `.sort with ${call.arguments.length} arguments`,
+        `.${method} with ${call.arguments.length} arguments`,
         call,
         "the default string-conversion ordering lowers only for string[] — pass a comparator: " +
-          "sort((a, b) => a - b) for numbers",
+          `${method}((a, b) => a - b) for numbers`,
       );
     }
     const receiver = L.lowerExpr(access.expression);
@@ -1432,12 +1708,23 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
       L.badType(argNode, L.typeOf(argNode));
     }
     const arity = fnArg.type.params.length;
-    const key = `sort:${typeKey(elem)}:${arity}`;
+    const key = `${method}:${typeKey(elem)}:${arity}`;
     let helper = L.arrHofHelpers.get(key);
     if (!helper) {
-      helper = `%arr.sort.${L.arrHofHelpers.size}`;
+      helper = `%arr.${method}.${L.arrHofHelpers.size}`;
       L.arrHofHelpers.set(key, helper);
-      L.liftedFns.push(buildArraySortFn(helper, elem, arity, loc));
+      const undefinedTag =
+        elem.kind === "union" ? L.armTag(elem.unionId, UNDEFINED_T) : -1;
+      L.liftedFns.push(
+        buildArraySortFn(
+          helper,
+          elem,
+          arity,
+          copyFirst,
+          undefinedTag >= 0 ? undefinedTag : null,
+          loc,
+        ),
+      );
     }
     return { kind: "call", callee: helper, args: [receiver, fnArg], type: arrT, loc };
   }
@@ -1446,9 +1733,9 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
    *
    *   (a, b) => a < b ? -1 : a > b ? 1 : 0
    *
-   * For strings, the spec's default (ToString both, compare UTF-16 units)
-   * IS the relational operator, so this synthesized comparator makes
-   * `xs.sort()` exactly `xs.sort((a, b) => ...)`. */
+   * The dedicated UTF-16 comparison flag keeps this exact across
+   * supplementary-plane code points and U+E000..U+FFFF, where the runtime's
+   * ordinary code-point relational order deliberately differs. */
   function defaultStringCmpHelper(L: Lowerer, loc: SrcLoc): string {
     const key = "sortCmpStr";
     const existing = L.arrHofHelpers.get(key);
@@ -1458,7 +1745,7 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
     const ref = (localId: string): IrExpr => ({ kind: "varRef", localId, type: STRING, loc });
     const num = (value: number): IrExpr => ({ kind: "numLit", value, type: F64, loc });
     const cmp = (op: "<" | ">"): IrExpr => ({
-      kind: "strCmp", op, left: ref("a.0"), right: ref("b.0"), type: BOOL, loc,
+      kind: "strCmp", op, left: ref("a.0"), right: ref("b.0"), utf16: true, type: BOOL, loc,
     });
     const body: IrStmt[] = [
       {
@@ -1494,16 +1781,25 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
 /** The insertion-sort loop, from existing IR nodes:
    *
    *   n = a.length;
-   *   for (i = 1; i < n; i++) {
-   *     v = a[i]; j = i - 1;
-   *     while (j >= 0) {
-   *       if (f(a[j], v) > 0) { a[j + 1] = a[j]; j = j - 1; } else break;
+    *   for (i = 1; i < n; i++) {
+    *     v = a[i]; j = i - 1;
+    *     while (j >= 0) {
+    *       if (CompareArrayElements(a[j], v, f) > 0) {
+    *         a[j + 1] = a[j]; j = j - 1;
+    *       } else break;
    *     }
    *     a[j + 1] = v;
    *   }
    *   return a;
    */
-  function buildArraySortFn(name: string, elem: IrType, arity: number, loc: SrcLoc): IrFunction {
+  function buildArraySortFn(
+    name: string,
+    elem: IrType,
+    arity: number,
+    copyFirst: boolean,
+    undefinedTag: number | null,
+    loc: SrcLoc,
+  ): IrFunction {
     const arrT = arrayOf(elem);
     const fnT = funcOf([elem, elem].slice(0, arity), F64);
     const ref = (localId: string, type: IrType): IrExpr => ({ kind: "varRef", localId, type, loc });
@@ -1511,26 +1807,81 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
     const j = ref("j.0", F64);
     const at = (index: IrExpr): IrExpr => ({ kind: "arrayGet", arr: ref("a.0", arrT), index, type: elem, loc });
     const jPlus1: IrExpr = { kind: "bin", op: "+", left: j, right: num(1), type: F64, loc };
+    const isUndefined = (value: IrExpr): IrExpr | null => {
+      if (elem.kind === "union" && undefinedTag !== null) {
+        return {
+          kind: "unionIsTag",
+          unionId: elem.unionId,
+          tag: undefinedTag,
+          negated: false,
+          value,
+          type: BOOL,
+          loc,
+        };
+      }
+      if (elem.kind === "jsval") {
+        return {
+          kind: "jsOp",
+          op: "eq",
+          args: [
+            value,
+            { kind: "jsOp", op: "undefLit", args: [], type: JSVAL, loc },
+          ],
+          type: BOOL,
+          loc,
+        };
+      }
+      return null;
+    };
+    const compareGreater: IrExpr = {
+      kind: "bin",
+      op: ">",
+      left: {
+        kind: "callValue",
+        callee: ref("f.0", fnT),
+        args: [at(j), ref("v.0", elem)].slice(0, arity),
+        type: F64,
+        loc,
+      },
+      right: num(0),
+      type: BOOL,
+      loc,
+    };
+    const leftUndefined = isUndefined(at(j));
+    const valueUndefined = isUndefined(ref("v.0", elem));
+    // CompareArrayElements: undefined always sinks and never reaches the
+    // user comparator. Ternaries preserve that callback suppression.
+    const shouldShift: IrExpr =
+      leftUndefined !== null && valueUndefined !== null
+        ? {
+            kind: "ternary",
+            cond: leftUndefined,
+            then: {
+              kind: "unary",
+              op: "!",
+              operand: valueUndefined,
+              type: BOOL,
+              loc,
+            },
+            else_: {
+              kind: "ternary",
+              cond: valueUndefined,
+              then: { kind: "boolLit", value: false, type: BOOL, loc },
+              else_: compareGreater,
+              type: BOOL,
+              loc,
+            },
+            type: BOOL,
+            loc,
+          }
+        : compareGreater;
     const shiftLoop: IrStmt = {
       kind: "while",
       cond: { kind: "bin", op: ">=", left: j, right: num(0), type: BOOL, loc },
       body: [
         {
           kind: "if",
-          cond: {
-            kind: "bin",
-            op: ">",
-            left: {
-              kind: "callValue",
-              callee: ref("f.0", fnT),
-              args: [at(j), ref("v.0", elem)].slice(0, arity),
-              type: F64,
-              loc,
-            },
-            right: num(0),
-            type: BOOL,
-            loc,
-          },
+          cond: shouldShift,
           then: [
             { kind: "arraySet", arr: ref("a.0", arrT), index: jPlus1, value: at(j), loc },
             { kind: "assign", localId: "j.0", value: { kind: "bin", op: "-", left: j, right: num(1), type: F64, loc }, loc },
@@ -1542,6 +1893,21 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
       loc,
     };
     const body: IrStmt[] = [
+      ...(copyFirst
+        ? [{
+            kind: "assign" as const,
+            localId: "a.0",
+            value: {
+              kind: "arrIntrinsic" as const,
+              method: "slice" as const,
+              receiver: ref("a.0", arrT),
+              args: [],
+              type: arrT,
+              loc,
+            },
+            loc,
+          }]
+        : []),
       readLenStmt(arrT, loc),
       {
         kind: "for",
@@ -1578,6 +1944,308 @@ import { dynUndefinedExpr, own, WidthLift } from "./lowerer.js";
         { id: "v.0", name: "v", type: elem, mutable: false },
         { id: "j.0", name: "j", type: F64, mutable: true },
       ],
+      body,
+      loc,
+    };
+  }
+
+/** Uint8Array.prototype.toSorted. The receiver/comparator expressions are
+ * evaluated before entering the helper; the helper snapshots with
+ * TypedArray.prototype.slice before its first comparison, then performs
+ * the same stable insertion walk as Array.toSorted. Uint8Array's default
+ * comparator is numeric ascending, so its comparator-less form needs no
+ * string-conversion machinery. */
+  function lowerBytesToSortedCall(
+    L: Lowerer,
+    call: ts.CallExpression,
+    access: ts.PropertyAccessExpression,
+    bytesT: IrType & { kind: "bytes" },
+  ): IrExpr {
+    const loc = locOf(call);
+    if (call.arguments.length > 1 || call.arguments.some(ts.isSpreadElement)) {
+      L.noLowering(`.toSorted with ${call.arguments.length} arguments on Uint8Array`, call);
+    }
+    const receiver = L.lowerExpr(access.expression);
+    const undefinedArg = call.arguments[0]
+      ? lowerStaticallyUndefinedArg(L, call.arguments[0])
+      : null;
+    if (call.arguments.length === 0 || undefinedArg) {
+      const key = "bytes.toSorted:u8:default";
+      let helper = L.arrHofHelpers.get(key);
+      if (!helper) {
+        helper = `%bytes.toSorted.${L.arrHofHelpers.size}`;
+        L.arrHofHelpers.set(key, helper);
+        L.liftedFns.push(buildBytesSortFn(helper, 0, false, loc));
+      }
+      if (!undefinedArg || droppableStatic(undefinedArg)) {
+        return { kind: "call", callee: helper, args: [receiver], type: bytesT, loc };
+      }
+      // The default helper takes no comparator argument. Snapshot the
+      // receiver into a hidden local so the discarded undefined argument
+      // still evaluates after the receiver and before the helper call.
+      const saved = L.declareHiddenLocal("%bytesSortRecv", bytesT);
+      const savedRef: IrExpr = {
+        kind: "varRef",
+        localId: saved.id,
+        type: bytesT,
+        loc,
+      };
+      return {
+        kind: "seqExpr",
+        stmts: [
+          { kind: "varDecl", localId: saved.id, init: receiver, loc },
+          { kind: "exprStmt", expr: undefinedArg, loc: undefinedArg.loc },
+        ],
+        result: {
+          kind: "call",
+          callee: helper,
+          args: [savedRef],
+          type: bytesT,
+          loc,
+        },
+        type: bytesT,
+        loc,
+      };
+    }
+    const argNode = call.arguments[0]!;
+    const fnArg = L.lowerExpr(argNode);
+    if (
+      fnArg.type.kind !== "func" ||
+      fnArg.type.params.length > 2 ||
+      !fnArg.type.params.every((p) => p.kind === "f64") ||
+      fnArg.type.ret.kind !== "f64"
+    ) {
+      L.badType(argNode, L.typeOf(argNode));
+    }
+    const arity = fnArg.type.params.length;
+    const key = `bytes.toSorted:u8:${arity}`;
+    let helper = L.arrHofHelpers.get(key);
+    if (!helper) {
+      helper = `%bytes.toSorted.${L.arrHofHelpers.size}`;
+      L.arrHofHelpers.set(key, helper);
+      L.liftedFns.push(buildBytesSortFn(helper, arity, true, loc));
+    }
+    return {
+      kind: "call",
+      callee: helper,
+      args: [receiver, fnArg],
+      type: bytesT,
+      loc,
+    };
+  }
+
+  function buildBytesSortFn(
+    name: string,
+    arity: number,
+    hasComparator: boolean,
+    loc: SrcLoc,
+  ): IrFunction {
+    const bytesT = BYTES_U8;
+    const fnT = funcOf([F64, F64].slice(0, arity), F64);
+    const ref = (localId: string, type: IrType): IrExpr => ({
+      kind: "varRef",
+      localId,
+      type,
+      loc,
+    });
+    const num = (value: number): IrExpr => ({
+      kind: "numLit",
+      value,
+      type: F64,
+      loc,
+    });
+    const j = ref("j.0", F64);
+    const at = (index: IrExpr): IrExpr => ({
+      kind: "bytesIntrinsic",
+      method: "get",
+      receiver: ref("a.0", bytesT),
+      args: [index],
+      type: F64,
+      loc,
+    });
+    const jPlus1: IrExpr = {
+      kind: "bin",
+      op: "+",
+      left: j,
+      right: num(1),
+      type: F64,
+      loc,
+    };
+    const compare: IrExpr = hasComparator
+      ? {
+          kind: "callValue",
+          callee: ref("f.0", fnT),
+          args: [at(j), ref("v.0", F64)].slice(0, arity),
+          type: F64,
+          loc,
+        }
+      : {
+          kind: "bin",
+          op: "-",
+          left: at(j),
+          right: ref("v.0", F64),
+          type: F64,
+          loc,
+        };
+    const shiftLoop: IrStmt = {
+      kind: "while",
+      cond: {
+        kind: "bin",
+        op: ">=",
+        left: j,
+        right: num(0),
+        type: BOOL,
+        loc,
+      },
+      body: [
+        {
+          kind: "if",
+          cond: {
+            kind: "bin",
+            op: ">",
+            left: compare,
+            right: num(0),
+            type: BOOL,
+            loc,
+          },
+          then: [
+            {
+              kind: "bytesSet",
+              arr: ref("a.0", bytesT),
+              index: jPlus1,
+              value: at(j),
+              loc,
+            },
+            {
+              kind: "assign",
+              localId: "j.0",
+              value: {
+                kind: "bin",
+                op: "-",
+                left: j,
+                right: num(1),
+                type: F64,
+                loc,
+              },
+              loc,
+            },
+          ],
+          else_: [{ kind: "break", loc }],
+          loc,
+        },
+      ],
+      loc,
+    };
+    const params: IrParam[] = [
+      { localId: "a.0", name: "a", type: bytesT },
+      ...(hasComparator
+        ? [{ localId: "f.0", name: "f", type: fnT }]
+        : []),
+    ];
+    const locals: IrLocal[] = [
+      { id: "a.0", name: "a", type: bytesT, mutable: true },
+      ...(hasComparator
+        ? [{ id: "f.0", name: "f", type: fnT, mutable: true }]
+        : []),
+      { id: "n.0", name: "n", type: F64, mutable: false },
+      { id: "i.0", name: "i", type: F64, mutable: true },
+      { id: "v.0", name: "v", type: F64, mutable: false },
+      { id: "j.0", name: "j", type: F64, mutable: true },
+    ];
+    const body: IrStmt[] = [
+      {
+        kind: "assign",
+        localId: "a.0",
+        value: {
+          kind: "bytesIntrinsic",
+          method: "slice",
+          receiver: ref("a.0", bytesT),
+          args: [],
+          type: bytesT,
+          loc,
+        },
+        loc,
+      },
+      {
+        kind: "varDecl",
+        localId: "n.0",
+        init: {
+          kind: "bytesIntrinsic",
+          method: "length",
+          receiver: ref("a.0", bytesT),
+          args: [],
+          type: F64,
+          loc,
+        },
+        loc,
+      },
+      {
+        kind: "for",
+        init: {
+          kind: "varDecl",
+          localId: "i.0",
+          init: num(1),
+          loc,
+        },
+        cond: {
+          kind: "bin",
+          op: "<",
+          left: ref("i.0", F64),
+          right: ref("n.0", F64),
+          type: BOOL,
+          loc,
+        },
+        update: {
+          kind: "assign",
+          localId: "i.0",
+          value: {
+            kind: "bin",
+            op: "+",
+            left: ref("i.0", F64),
+            right: num(1),
+            type: F64,
+            loc,
+          },
+          loc,
+        },
+        body: [
+          {
+            kind: "varDecl",
+            localId: "v.0",
+            init: at(ref("i.0", F64)),
+            loc,
+          },
+          {
+            kind: "varDecl",
+            localId: "j.0",
+            init: {
+              kind: "bin",
+              op: "-",
+              left: ref("i.0", F64),
+              right: num(1),
+              type: F64,
+              loc,
+            },
+            loc,
+          },
+          shiftLoop,
+          {
+            kind: "bytesSet",
+            arr: ref("a.0", bytesT),
+            index: jPlus1,
+            value: ref("v.0", F64),
+            loc,
+          },
+        ],
+        loc,
+      },
+      { kind: "return", value: ref("a.0", bytesT), loc },
+    ];
+    return {
+      name,
+      params,
+      returnType: bytesT,
+      locals,
       body,
       loc,
     };
@@ -3727,7 +4395,7 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
     }
   }
 
-/** for-of over an ARRAY's keys()/entries() projections consumed directly
+/** for-of over an ARRAY/typed-array keys()/entries() projection consumed directly
    * by the head (`for (const [index, line] of lines.entries())` — the
    * dominant formatter idiom): the LIVE index walk — the length re-reads
    * every pass, exactly the array iterator's contract (elements appended
@@ -3740,11 +4408,15 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
    * [number, T] tuple record. Stored iterator OBJECTS keep their fence
    * (only the direct for-of position unwraps). */
   export function lowerForOfArrayIter(L: Lowerer, stmt: ts.ForOfStatement,
-    iterable: IrExpr & { type: IrType & { kind: "array" } },
+    iterable: IrExpr & {
+      type:
+        | (IrType & { kind: "array" })
+        | (IrType & { kind: "bytes" });
+    },
     proj: "keys" | "entries",): IrStmt {
     const loc = locOf(stmt);
     const arrT = iterable.type;
-    const elemT = arrT.elem;
+    const elemT = arrT.kind === "array" ? arrT.elem : F64;
     const yieldsPair = proj === "entries";
     if (!ts.isVariableDeclarationList(stmt.initializer)) {
       L.unsupported(
@@ -3768,7 +4440,23 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
       const ref = (localId: string, type: IrType): IrExpr => ({ kind: "varRef", localId, type, loc });
       const num = (value: number): IrExpr => ({ kind: "numLit", value, type: F64, loc });
       const keyRead = (): IrExpr => ref(i.id, F64);
-      const valRead = (): IrExpr => ({ kind: "arrayGet", arr: ref(arr.id, arrT), index: ref(i.id, F64), type: elemT, loc });
+      const valRead = (): IrExpr =>
+        arrT.kind === "array"
+          ? {
+              kind: "arrayGet",
+              arr: ref(arr.id, arrT),
+              index: ref(i.id, F64),
+              type: elemT,
+              loc,
+            }
+          : {
+              kind: "bytesIntrinsic",
+              method: "get",
+              receiver: ref(arr.id, arrT),
+              args: [ref(i.id, F64)],
+              type: F64,
+              loc,
+            };
 
       const binds: IrStmt[] = [];
       const isPlainIdent = (el: ts.ArrayBindingElement): el is ts.BindingElement & { name: ts.Identifier } =>
@@ -3856,7 +4544,24 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
           kind: "bin",
           op: "<",
           left: ref(i.id, F64),
-          right: { kind: "arrIntrinsic", method: "length", receiver: ref(arr.id, arrT), args: [], type: F64, loc },
+          right:
+            arrT.kind === "array"
+              ? {
+                  kind: "arrIntrinsic",
+                  method: "length",
+                  receiver: ref(arr.id, arrT),
+                  args: [],
+                  type: F64,
+                  loc,
+                }
+              : {
+                  kind: "bytesIntrinsic",
+                  method: "length",
+                  receiver: ref(arr.id, arrT),
+                  args: [],
+                  type: F64,
+                  loc,
+                },
           type: BOOL,
           loc,
         },
@@ -4243,9 +4948,10 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
 
 /** Regex method calls, both directions: `re.test(s)` on a regex receiver,
    * and `s.replace(re, tpl)` / `s.replaceAll(re, tpl)` / `s.split(re)` on a
-   * string receiver whose FIRST ARGUMENT is a regex (the string-pattern
-   * overloads keep their island lowering — the argument's mapped type is
-   * what routes here, before lowerIslandMethodCall can claim the name).
+   * string receiver whose FIRST ARGUMENT is a regex (the STRING-pattern
+   * forms lower as strIntrinsic instead; only replace/replaceAll's replacer
+   * overload keeps its island lowering — the argument's mapped type is what
+   * routes here, before lowerIslandMethodCall can claim the name).
    * Null when neither shape matches. */
   export function lowerRegexMethodCall(L: Lowerer, call: ts.CallExpression,
     access: ts.PropertyAccessExpression,
@@ -4447,6 +5153,21 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
       if (receiverIr?.kind !== "string" && !isRequireMainFilename(L, access.expression)) return null;
       if (!L.isStdlibMember(access)) return null;
     }
+    // replace/replaceAll's REPLACER overload (a FUNCTION second argument)
+    // has no static lowering — only the string-pattern form is strIntrinsic.
+    // Fall through so lowerIslandMethodCall keeps its --dynamic story and a
+    // static build refuses with SC2012, not an ICE: claiming the call here
+    // would hand a func-typed argument to STR_INTRINSIC_SIGS.replaceStr and
+    // fail validation as SC9001. The type is read BEFORE lowering the args —
+    // lowering an arrow interns a function, so split's lower-then-fence
+    // shape below cannot be reused where the path must fall through.
+    if (
+      (entry.method === "replaceStr" || entry.method === "replaceAllStr") &&
+      call.arguments.length === 2 &&
+      L.mapTypeOf(L.typeOf(call.arguments[1]!))?.kind !== "string"
+    ) {
+      return null;
+    }
     // The lib declares optional parameters beyond the lowered forms
     // (includes/startsWith/endsWith take a position); fence the unlowered
     // arities instead of passing arguments the runtime doesn't take.
@@ -4457,7 +5178,8 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
       );
     }
     const receiver = dynReceiver ? dynReceiver() : L.lowerExpr(access.expression);
-    const args = call.arguments.map((a) => L.lowerExpr(a));
+    const args = call.arguments.map((a, i) =>
+      entry.method === "split" && i === 1 ? lowerSplitLimit(L, a) : L.lowerExpr(a));
     // split's separator must BE a string here (a regex argument was
     // claimed by lowerRegexMethodCall before this path) — the lib's
     // `string | RegExp` union has no lowering as a VALUE.
@@ -4478,7 +5200,8 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
       method: entry.method,
       receiver,
       args,
-      type: entry.result,
+      // codePointAt alone answers an undefined-armed union (see STR_METHODS).
+      type: entry.method === "codePointAt" ? L.withUndefinedArm(F64) : entry.result,
       loc: locOf(call),
     };
   }
@@ -4557,6 +5280,18 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
 
 /* ── typed arrays / Buffer ─────────────────────────────────────────────── */
 
+/** A push spread's source, lowered. An inline array literal is lowered
+ * AGAINST the receiver's array type (a literal otherwise types as a tuple,
+ * which no same-element-type check can accept); everything else — an array
+ * variable, a Set to drain — lowers on its own and meets the caller's check. */
+function pushSpreadSource(L: Lowerer, expr: ts.Expression, elem: IrType): IrExpr {
+  let e: ts.Expression = expr;
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return ts.isArrayLiteralExpression(e)
+    ? L.lowerExprExpecting(expr, arrayOf(elem))
+    : L.lowerExpr(expr);
+}
+
 /** The typed-array constructors with a runtime representation, by lib
  * interface name. The other TypedArray flavors (Int8Array, Float64Array,
  * DataView, ...) fall through to the generic stdlib-constructor fence. */
@@ -4566,6 +5301,31 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
   Int32Array: "i32",
   Float32Array: "f32",
 };
+
+/** True when `node`'s type is the lib's ArrayBuffer (provenance, not the
+ * name — a user's own `interface ArrayBuffer` is an ordinary record).
+ * ArrayBuffer and its u8 views share one IR type, so the TS type is the
+ * ONLY thing that separates `new Uint8Array(buf)` (a VIEW over the
+ * buffer's storage) from `new Uint8Array(otherU8)` (an independent COPY)
+ * — JS gives those two spellings different meanings and so must this. */
+function isArrayBufferTyped(L: Lowerer, node: ts.Expression): boolean {
+  if (isDotBufferAccess(node)) return false;
+  const sym = L.typeOf(node).getSymbol();
+  return sym !== undefined && sym.name === "ArrayBuffer" && L.isStdlibSymbol(sym);
+}
+
+/** `x.buffer` — the SYNTACTIC spelling the view constructors peel to reach
+ * x's own storage. It is ArrayBuffer-typed, so the ArrayBuffer-VALUE paths
+ * must not claim it: `.buffer` has no standalone lowering (nothing names a
+ * borrowed buffer on its own), and the peeling branches already turn
+ * `new DataView(x.buffer, ...)` into a view over x itself. Claiming it here
+ * instead would lower `.buffer` as a value and fence a construct that
+ * works — the 1407-dataview-bounds corpus shape. */
+function isDotBufferAccess(e: ts.Expression): boolean {
+  let n: ts.Expression = e;
+  while (ts.isParenthesizedExpression(n)) n = n.expression;
+  return ts.isPropertyAccessExpression(n) && n.name.text === "buffer";
+}
 
 /** `new Uint8Array(...)` / `new Uint32Array(...)` / `new Float32Array(...)`
    * (stdlib provenance — a user's own class with the name resolves through
@@ -4581,6 +5341,27 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
   export function lowerBytesNew(L: Lowerer, expr: ts.NewExpression, symbol: ts.Symbol | null | undefined): IrExpr | null {
     if (symbol && symbol.name === "DataView" && L.isStdlibSymbol(symbol)) {
       return lowerDataViewNew(L, expr);
+    }
+    // `new ArrayBuffer(n)` as a VALUE: an ArrayBuffer is storage and
+    // nothing else, and every view kind takeable over one here is that
+    // same u8 bytes value — so the buffer IS the allocation, and views
+    // built from it alias it because they are it. The historic fence
+    // (`no free-standing ArrayBuffer value exists`) survives only where it
+    // is still true: the RESIZABLE form needs a buffer object with a
+    // separate length to grow, which this representation has no room for.
+    if (symbol && symbol.name === "ArrayBuffer" && L.isStdlibSymbol(symbol)) {
+      const loc = locOf(expr);
+      const abArgs = expr.arguments ?? [];
+      if (abArgs.length > 1 || abArgs.some(ts.isSpreadElement)) {
+        L.noLowering(
+          `new ArrayBuffer with ${abArgs.length} arguments`,
+          expr,
+          "a maxByteLength options bag makes the buffer resizable, and resizing needs a buffer " +
+            "object distinct from its storage — supported: new ArrayBuffer() or new ArrayBuffer(byteLength)",
+        );
+      }
+      const lenIr = abArgs.length === 1 ? L.lowerExprExpecting(abArgs[0]!, F64) : null;
+      return { kind: "bytesNew", source: lenIr, type: BYTES_U8, loc };
     }
     const elem = symbol ? own(BYTES_CTORS, symbol.name) : undefined;
     if (!elem || !symbol || !L.isStdlibSymbol(symbol)) return null;
@@ -4638,6 +5419,24 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
         }
         const count: IrExpr = { kind: "numLit", value: byteLen / elemSize, type: F64, loc };
         return { kind: "bytesNew", source: count, type, loc };
+      }
+      // An ArrayBuffer-typed VALUE: `new Uint8Array(buf)` is a VIEW over
+      // the buffer's storage in JS, not a copy — a full-length subarray,
+      // which is exactly the borrowing `subarray()` already emits. Only
+      // the u8 kind takes this path: a Uint32Array/Int32Array/Float32Array
+      // over a u8 buffer REINTERPRETS the bytes as a wider element, which
+      // is a different value model and keeps its fence below.
+      if (isArrayBufferTyped(L, argNode)) {
+        if (elem !== "u8") {
+          L.noLowering(
+            `new ${name} over an ArrayBuffer`,
+            argNode,
+            `a ${name} view reinterprets the buffer's bytes as a wider element kind, which has no ` +
+              "lowering — take a Uint8Array view and convert element by element",
+          );
+        }
+        const receiver = L.lowerExpr(argNode);
+        return { kind: "bytesIntrinsic", method: "subarray", receiver, args: [], type, loc };
       }
       const src = L.lowerExpr(argNode);
       if (
@@ -4729,6 +5528,15 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
       "views compile over a typed array's own storage — new DataView(x.buffer, byteOffset?, byteLength?) " +
       "where x is a Uint8Array/Uint32Array/Float32Array/Buffer value — or a fresh buffer erased into " +
       "the view: new DataView(new ArrayBuffer(n), ...); free-standing ArrayBuffers have no representation";
+    // An ArrayBuffer-typed VALUE (`const b = new ArrayBuffer(8); new
+    // DataView(b)`): the buffer IS its storage here, so the view borrows
+    // it directly — the same aliasing the `.buffer` spelling below gets,
+    // reached without naming a view to take it from.
+    if (isArrayBufferTyped(L, bufNode)) {
+      const receiver = L.lowerExpr(bufNode);
+      const idxArgs = args.slice(1).map((a) => L.lowerExprExpecting(a, F64));
+      return { kind: "bytesIntrinsic", method: "dataViewNew", receiver, args: idxArgs, type: BYTES_U8, loc };
+    }
     if (!ts.isPropertyAccessExpression(bufNode) || bufNode.name.text !== "buffer" || bufNode.questionDotToken) {
       L.noLowering("new DataView over this buffer expression", bufNode, hint);
     }
@@ -4761,6 +5569,65 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
     if (!L.isStdlibMember(access)) return null;
     const loc = locOf(call);
     const nArgs = call.arguments.length;
+    if (receiverIr.elem === "u8" && name === "toSorted") {
+      return lowerBytesToSortedCall(L, call, access, receiverIr);
+    }
+    if (receiverIr.elem === "u8" && name === "toReversed") {
+      if (nArgs !== 0) {
+        L.noLowering(`.toReversed with ${nArgs} arguments on Uint8Array`, call);
+      }
+      return {
+        kind: "bytesIntrinsic",
+        method: "toReversed",
+        receiver: L.lowerExpr(access.expression),
+        args: [],
+        type: receiverIr,
+        loc,
+      };
+    }
+    if (receiverIr.elem === "u8" && name === "with") {
+      if (nArgs !== 2 || call.arguments.some(ts.isSpreadElement)) {
+        L.noLowering(`.with with ${nArgs} arguments on Uint8Array`, call);
+      }
+      return {
+        kind: "bytesIntrinsic",
+        method: "with",
+        receiver: L.lowerExpr(access.expression),
+        args: [
+          L.lowerExprExpecting(call.arguments[0]!, F64),
+          L.lowerExprExpecting(call.arguments[1]!, F64),
+        ],
+        type: receiverIr,
+        loc,
+      };
+    }
+    if (receiverIr.elem === "u8" && name === "join") {
+      if (nArgs > 1 || call.arguments.some(ts.isSpreadElement)) {
+        L.noLowering(`.join with ${nArgs} arguments on Uint8Array`, call);
+      }
+      const separatorDefault: IrExpr = {
+        kind: "strLit",
+        value: ",",
+        type: STRING,
+        loc,
+      };
+      const separator = call.arguments[0]
+        ? lowerOptionalDefaultArg(
+            L,
+            call.arguments[0],
+            STRING,
+            separatorDefault,
+          )
+        : separatorDefault;
+      return {
+        kind: "bytesIntrinsic",
+        method: "join",
+        receiver: L.lowerExpr(access.expression),
+        args: [separator],
+        type: STRING,
+        loc,
+      };
+    }
     if (name === "slice" || name === "subarray") {
       if (nArgs > 2) {
         L.noLowering(`.${name} with ${nArgs} arguments on typed arrays`, call);

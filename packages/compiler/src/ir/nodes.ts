@@ -396,7 +396,11 @@ export function isSupportedSetElem(t: IrType): boolean {
 }
 
 /** The Map VALUE fence: scalars plus every refcounted kind EXCEPT
- * func/promise/dyn/jsval (and map itself — no maps of maps).
+ * func/promise/dyn/jsval. A NESTED map/set value is an ordinary refcounted
+ * pointer in the ref slot (vAdapters answers scr_map_retain_v/release_v for
+ * both) and traceAdapterC's map rule already recurses into the value type,
+ * so a nested container that can cycle allocates with the collector header
+ * and its trace visits the inner container's live values.
  * Record/object/union values can point back at the map holding them, which
  * is exactly why ref-valued maps are cycle-capable (see the backend's
  * cycle analysis and docs/memory.md). Shared frontend/validator. */
@@ -409,6 +413,8 @@ export function isSupportedMapValue(t: IrType): boolean {
     case "object":
     case "union":
     case "array":
+    case "map":
+    case "set":
       return true;
     // A spawned child handle (Map<string, ChildProcess> — the mdns
     // publisher registry): an ordinary refcounted pointer value (the
@@ -486,7 +492,7 @@ export function funcOf(params: IrType[], ret: IrType): IrType {
  * against data arms). */
 export function unionFuncSetArmsOk(arms: IrType[]): boolean {
   return arms.every(
-    (a, i) => a.kind !== "set" || arms.every((b, j) => j === i || isUnitType(b)),
+    (a, i) => (a.kind !== "set" && a.kind !== "map") || arms.every((b, j) => j === i || isUnitType(b)),
   );
 }
 
@@ -676,7 +682,7 @@ export function isRefCounted(t: IrType): boolean {
 
 export interface IrModule {
   /** Bumped on any breaking IR change; serialize.ts refuses mismatches. */
-  irVersion: 2;
+  irVersion: 3;
   sourceFile: string;
   functions: IrFunction[];
   /** Class shapes. Constructors and methods are ordinary module functions
@@ -1042,6 +1048,17 @@ export interface IrFunction {
   /** Async: the body runs on a fiber; `returnType` is the INNER type T (a
    * `return v` fulfills with v) while call sites receive Promise<T>. */
   async?: true;
+  /** Async module initializers only: a module-global Promise<T> slot where
+   * the spawn wrapper caches its first evaluation promise. Every later
+   * static/dynamic import receives that same promise, including while the
+   * first evaluation is suspended. */
+  asyncCacheGlobal?: string;
+  /** Async cyclic module initializers only: the SCC's shared Promise<T>
+   * slot. Eager recursive spawning writes member promises from the inside
+   * out, so the member that actually initiated evaluation writes last and
+   * becomes the runtime cycle root. Dynamic imports wait on this shared
+   * completion verdict instead of a build-time-selected member. */
+  asyncCycleCacheGlobal?: string;
   /** Generator (`function*`): the body runs on a fiber created SUSPENDED
    * (nothing runs until the first `.next()`); `returnType` is the
    * generator's TReturn (VOID when it carries no value — `return;`
@@ -1270,7 +1287,30 @@ export type IrStmt =
  * from the end, clamping; omitted args omitted from `args` — backends fill
  * 0 / +Infinity, the strIntrinsic convention); ref elements retain into
  * the fresh array. */
-export type IrArrIntrinsicMethod = "length" | "push" | "pushSpread" | "pop" | "indexOf" | "includes" | "join" | "slice" | "shift" | "splice";
+export type IrArrIntrinsicMethod =
+  | "length"
+  | "push"
+  | "pushSpread"
+  | "pop"
+  | "indexOf"
+  | "includes"
+  | "join"
+  | "slice"
+  | "shift"
+  | "splice"
+  /** ES2023 copying methods. `toSpliced` receives [start, deleteCount,
+   * itemsArray], with omitted arguments completed by the frontend;
+   * `with` receives [index, value] and throws Node's catchable RangeError
+   * when the relative index is out of range. */
+  | "toReversed"
+  | "toSpliced"
+  | "with";
+
+/** Array intrinsics whose runtime implementation can raise a catchable
+ * exception (rather than the static tier's deliberate index traps). */
+export const MAY_THROW_ARR_METHODS: ReadonlySet<IrArrIntrinsicMethod> = new Set([
+  "with",
+]);
 
 /** The Map method/property surface (mirrors ambient/scriptc.d.ts) plus the
  * iteration primitives behind the forEach desugar. `forEach` itself is NOT
@@ -1331,6 +1371,10 @@ export type IrStrIntrinsicMethod =
   | "length"
   | "charCodeAt"
   | "charAt"
+  /** Internal string element read for noUncheckedIndexedAccess contexts
+   * where undefined is normalized to "". Unlike charAt, fractional,
+   * negative, and non-finite numeric property keys do not truncate. */
+  | "indexCharAt"
   | "indexOf"
   | "includes"
   | "startsWith"
@@ -1354,7 +1398,17 @@ export type IrStrIntrinsicMethod =
   // The string iterator's step: the full code-POINT character at a UTF-16
   // index (astral chars come back whole where charAt truncates) — for-of
   // over strings desugars onto it, advancing by the result's length.
-  | "cpAt";
+  | "cpAt"
+  /** replace(pattern, replacement) / replaceAll with a STRING pattern —
+   * the regex-pattern forms lower as regexIntrinsic. The replacement
+   * honors GetSubstitution's $$ / $& / $` / $' escapes; $1..$99 stay
+   * literal because a string pattern captures nothing. Result +1. */
+  | "replaceStr"
+  | "replaceAllStr"
+  /** codePointAt(i): the code point at a UTF-16 index, typed as the
+   * interned `number | undefined` union — JS answers undefined past the
+   * end, which NaN could not spell without diverging from Node. */
+  | "codePointAt";
 
 /** The typed-array/Buffer method surface (bytesIntrinsic). Receiver/arg
  * conventions (validated): `length`/`byteLength` are property reads → f64;
@@ -1409,6 +1463,16 @@ export type IrBytesIntrinsicMethod =
   | "get"
   | "slice"
   | "subarray"
+  /** Fresh Uint8Array copying methods. `with` takes [index, value] and
+   * throws a catchable RangeError for an invalid relative index. */
+  | "toReversed"
+  | "with"
+  /** Uint8Array.prototype.join(separator), with the omitted separator
+   * completed to "," by the frontend. */
+  | "join"
+  /** Drain numeric typed-array elements into a fresh number[]. Used by
+   * array spread and typed-array destructuring rest. */
+  | "toArray"
   | "setFrom"
   | "toString"
   | "readNum"
@@ -1476,6 +1540,7 @@ export type IrBytesIntrinsicMethod =
 /** The bytesIntrinsic methods that can raise a catchable error — backends'
  * may-throw analyses seed on these exactly like MAY_THROW_LIB_FNS. */
 export const MAY_THROW_BYTES_METHODS: ReadonlySet<IrBytesIntrinsicMethod> = new Set([
+  "with",
   "setFrom",
   "readNum",
   "writeNum",
@@ -1567,6 +1632,20 @@ export type IrRegexIntrinsicMethod =
  * assume the island runtime is linked when they see it; island exceptions
  * bridge into the exception cell as catchable strings (may-throw). */
 export type IrLibFn =
+  /** Native static fetch and its Web-platform companions. fetch.start
+   * answers once the response head arrives; the response body readers
+   * consume the native body stream. AbortSignal and ReadableStream values
+   * are opaque checked-dynamic handles. */
+  | "fetch.start"
+  | "fetch.responseJson"
+  | "fetch.responseText"
+  | "fetch.responseBytes"
+  | "fetch.abortTimeout"
+  | "fetch.abortNow"
+  | "fetch.abortAny"
+  | "fetch.streamNew"
+  | "fetch.streamFrom"
+  | "fetch.readerRead"
   | "island.eval"
   /** Load an embedded npm package's runtime entry in the island (cached by
    * the engine's module registry) and take one export: args are the entry
@@ -1837,6 +1916,11 @@ export type IrLibFn =
   | "num.toExponential"
   | "num.toFixed0"
   | "num.toFixed"
+  /** Number.prototype.toString(radix) for an explicit radix: radix 10
+   * (and non-finite/zero values) answer the plain f64 formatting; 2..36
+   * render through the spec's digit walk. THROWS RangeError outside
+   * 2..36. Result +1. */
+  | "num.toStringRadix"
   /** Object.is over two numbers — the spec's SameValue on doubles: NaN
    * equals NaN, +0 differs from -0, everything else is `===`. Plain bool
    * result; never throws. (Union-armed operands take unionEq's sameValue
@@ -3641,7 +3725,7 @@ export type IrLibFn =
   | "process.offWarning"
   | "process.emitWarning"
   /** process.on/once('unhandledRejection', fn): registers a dyn listener
-   * the loop-end report dispatches per never-observed rejection —
+   * the checkpoint report dispatches per never-observed rejection —
    * (reason, promise) — instead of printing and exiting 1 (scr_async.c).
    * The bool second arg is `once` (auto-removed after one delivery,
    * Node's once); off/removeListener remove by closure identity, the
@@ -3650,12 +3734,9 @@ export type IrLibFn =
   | "process.onUnhandledRejection"
   | "process.offUnhandledRejection"
   /** process.on/once/off('rejectionHandled', fn): the sibling registry.
-   * Under the loop-exhaustion rejection model the event has exactly ONE
-   * firing window — a handler attached DURING an unhandledRejection
-   * listener (Node's other windows, later turns, don't exist here: a
-   * rejection handled before exhaustion never enters the report at all —
-   * the documented end-of-turn divergence). Dispatch is synchronous at
-   * the attach, with the promise, Node's payload. */
+   * A handler attached after unhandledRejection delivery fires the event
+   * once. Dispatch is synchronous at the attach, with the promise,
+   * Node's payload. */
   | "process.onRejectionHandled"
   | "process.offRejectionHandled"
   /** The Number statics with a static C implementation (scr_lib.c): one
@@ -3761,12 +3842,12 @@ export type IrLibFn =
   /** WHATWG TextDecoder.decode over u8 bytes (scr_bytes.c): utf-8 with
    * default options — the same maximal-subpart replacement decode as
    * Buffer.toString("utf8"), with the leading BOM stripped (the one
-   * behavioral difference; ignoreBOM defaults to false). Only the
-   * COMPOSED `new TextDecoder().decode(bytes)` form lowers — decoder
-   * values have no representation. TextEncoder.encode needs no libFn:
-   * `new TextEncoder().encode(s)` lowers to buffer.fromStr(s, "utf8")
-   * (identical bytes — ScrStr storage is well-formed UTF-8). Borrowed
-   * arg; owned (+1) string; never throws. */
+   * behavioral difference; ignoreBOM defaults to false). The composed
+   * `new TextDecoder().decode(bytes)` form and its same-scope const
+   * store-then-call twin lower — decoder values still have no general
+   * representation. TextEncoder.encode needs no libFn: its matching forms
+   * lower to buffer.fromStr(s, "utf8") (identical bytes — ScrStr storage
+   * is well-formed UTF-8). Borrowed arg; owned (+1) string; never throws. */
   | "text.decode"
   /** The wider sync fs slice (scr_lib.c), all throwing catchably with
    * Node's errno message shapes and `.code` stamped like the rest of
@@ -3950,7 +4031,10 @@ export type IrExpr =
   | { kind: "logical"; op: "&&" | "||"; left: IrExpr; right: IrExpr; type: IrType; loc: SrcLoc }
   | { kind: "strConcat"; left: IrExpr; right: IrExpr; type: IrType; loc: SrcLoc }
   | { kind: "strEq"; negated: boolean; left: IrExpr; right: IrExpr; type: IrType; loc: SrcLoc }
-  | { kind: "strCmp"; op: IrStrCmpOp; left: IrExpr; right: IrExpr; type: IrType; loc: SrcLoc }
+  /** String ordering. Ordinary source comparisons omit `utf16` and retain
+   * scriptc's documented code-point order; the default Array sort comparator
+   * sets it to request ECMAScript's UTF-16 code-unit order. */
+  | { kind: "strCmp"; op: IrStrCmpOp; left: IrExpr; right: IrExpr; utf16?: boolean; type: IrType; loc: SrcLoc }
   /** f64|bool → string, JS-exact (Number::toString / "true"/"false").
    * Union operands dispatch through the per-union ToString helper (arms
    * fenced to unit/string/f64/bool by the frontend); a CAUGHT operand is
@@ -4401,8 +4485,13 @@ export type IrExpr =
    * TypeError), the interned signature key (dynCheck's exact-unwrap fast
    * path), and `fnName` — the best-effort static spelling for inspect
    * ([Function: name]) and Node-shaped call errors. The operand is
-   * borrowed; the result is owned (+1). Never throws. */
-  | { kind: "dynFrom"; value: IrExpr; fnName?: string; type: IrType; loc: SrcLoc }
+   * borrowed; the result is owned (+1). Never throws. `liveRef` is the
+   * narrow Web-platform exception for record/array/bytes values (including
+   * mutable arms selected at runtime from a union) whose API contract
+   * exposes the same reference again (stream chunks and abort reasons): it
+   * emits a typed capsule with a live materializer instead of the ordinary
+   * deep copy. */
+  | { kind: "dynFrom"; value: IrExpr; fnName?: string; liveRef?: true; type: IrType; loc: SrcLoc }
   /** Island value → dyn conversion (`type` is always dyn; the operand
    * is always jsval): the jsval→dyn crossing — an 'any'-typed engine
    * value flowing into an 'unknown'/'object'/JS-residue slot wraps BY
@@ -4723,7 +4812,7 @@ export type IrExpr =
    * frontend returns them as-is, the spec's native-promise identity;
    * thenables and promise-armed unions fence); the backend mints a fresh
    * promise and fulfills it immediately per the inner kind. */
-  | { kind: "intrinsic"; name: "console.log" | "console.error" | "promise.race" | "promise.all" | "promise.reject" | "promise.resolve"; args: IrExpr[]; type: IrType; loc: SrcLoc }
+  | { kind: "intrinsic"; name: "console.log" | "console.error" | "promise.race" | "promise.all" | "promise.reject" | "promise.resolve" | "module.await"; args: IrExpr[]; type: IrType; loc: SrcLoc }
   /** Standard-library call (`process` members, node:fs functions). `fn` is a
    * closed union; arg/result types are fixed per member (validated against
    * LIB_FN_SIGS). Property READS (`process.argv`, `process.platform`) are
@@ -4781,7 +4870,7 @@ export type IrExpr =
    * pinned prelude closures, not C reimplementations). `args` are
    * jsval-typed and borrowed. Result `type` per op: arithmetic
    * (add/sub/mul/div/mod/pow), unary neg/plus, getProp/getIdx,
-   * callMethod/callFn/globalGet → jsval (+1); comparisons
+   * callMethod/callFn/callFnThis/globalGet → jsval (+1); comparisons
    * (lt/le/gt/ge/eq/neq), truthy, not → bool; typeof, toStr → string (+1);
    * setProp/setIdx → void. `name` carries the property/method identifier
    * for getProp/setProp/callMethod/globalGet, absent otherwise. MAY THROW
@@ -4829,6 +4918,10 @@ export type IrJsOp =
   | "truthy" | "not" | "typeof" | "toStr"
   | "getProp" | "setProp" | "getIdx" | "setIdx"
   | "callMethod" | "callFn"
+  /** Calls an already-resolved island function with an explicit receiver.
+   * Args are (callee, receiver, ...arguments); this preserves computed
+   * method evaluation order without reading a getter twice. */
+  | "callFnThis"
   /** Spread application on an island callee — `f(...pre, ...s)`, the
    * rest-forwarding idiom (`(...args) => g(...args)` under --dynamic).
    * Args are exactly (callee, pre, spread): `pre` is the engine array of
@@ -4891,7 +4984,7 @@ export function jsOpResultKind(op: IrJsOp): "jsval" | "bool" | "string" | "void"
   switch (op) {
     case "add": case "sub": case "mul": case "div": case "mod": case "pow":
     case "neg": case "plus":
-    case "getProp": case "getIdx": case "callMethod": case "callFn":
+    case "getProp": case "getIdx": case "callMethod": case "callFn": case "callFnThis":
     case "callSpread":
     case "construct":
     case "globalGet":
@@ -5259,13 +5352,12 @@ export function canConvertToDyn(
   getUnion: (unionId: string) => IrUnionDef | undefined,
 ): boolean {
   if (isJsonSafeType(t, getRecord, getUnion)) return true;
-  // bytes<u8> is a dyn kind the walker boxes ANYWHERE (payload copied),
-  // including nested in records/arrays/unions — the tls/https options
-  // record's cert/key/ca Buffers. isJsonSafeType rejects nested bytes
-  // (no JSON-exact round trip), but dynFrom needs only that the walker
-  // can build the dyn value, which it can — so canConvertToDyn folds the
-  // bytes-bearing composites in beyond the JSON-safe core.
-  if (canBoxBytesComposite(t, getRecord, getUnion)) return true;
+  // bytes<u8> and boxable functions are dyn kinds the walker boxes
+  // ANYWHERE (bytes copied, functions held by identity), including nested
+  // in records/arrays/unions. isJsonSafeType rejects them, but dynFrom
+  // needs only that the walker can build the dyn value, so this composite
+  // fold extends the JSON-safe core.
+  if (canBoxDynComposite(t, getRecord, getUnion)) return true;
   if (t.kind === "bytes" && t.elem === "u8") return true;
   // %Error converts as the checked-dynamic tree's error encoding ({%error, name, message,
   // code?} — the caughtToDyn shape, scr_dyn_from_error): the dyn 'error'
@@ -5300,13 +5392,13 @@ export function canConvertToDyn(
   return false;
 }
 
-/** The bytes-bearing extension of the dynFrom domain: JSON-safe scalars
- * plus bytes<u8> anywhere, recursing through records (fields + index
- * value), arrays, and unit-armed unions — exactly the sc_td_* walker's
- * capability for the tls/https options-record shapes. Returns false for
- * a composite carrying any kind the walker cannot box (funcs, Maps,
- * handles nested in a record); those still fence. */
-function canBoxBytesComposite(
+/** The composite extension of the dynFrom domain: JSON-safe scalars plus
+ * bytes<u8> and boxable functions anywhere, recursing through records
+ * (fields + index value), arrays, and unit-armed unions — exactly the
+ * sc_td_* walker's capability. Returns false for a composite carrying a
+ * kind the walker cannot box (Maps or handles nested in a record); those
+ * still fence. */
+function canBoxDynComposite(
   t: IrType,
   getRecord: (shapeId: string) => IrRecordShape | undefined,
   getUnion: (unionId: string) => IrUnionDef | undefined,
@@ -5322,23 +5414,25 @@ function canBoxBytesComposite(
       return true;
     case "bytes":
       return t.elem === "u8";
+    case "func":
+      return canBoxFuncIntoDyn(t, getRecord, getUnion);
     case "array":
-      return canBoxBytesComposite(t.elem, getRecord, getUnion, visiting);
+      return canBoxDynComposite(t.elem, getRecord, getUnion, visiting);
     case "record": {
       const shape = getRecord(t.shapeId);
       if (!shape) return false;
       // Recursive shapes answer coinductively, like isJsonSafeType.
       if (visiting.has(t.shapeId)) return true;
       visiting.add(t.shapeId);
-      if (!shape.fields.every((f) => canBoxBytesComposite(f.type, getRecord, getUnion, visiting))) return false;
-      return !shape.indexValue || canBoxBytesComposite(shape.indexValue, getRecord, getUnion, visiting);
+      if (!shape.fields.every((f) => canBoxDynComposite(f.type, getRecord, getUnion, visiting))) return false;
+      return !shape.indexValue || canBoxDynComposite(shape.indexValue, getRecord, getUnion, visiting);
     }
     case "union": {
       const def = getUnion(t.unionId);
       if (!def) return false;
       if (visiting.has(t.unionId)) return true;
       visiting.add(t.unionId);
-      return def.arms.every((a) => canBoxBytesComposite(a, getRecord, getUnion, visiting));
+      return def.arms.every((a) => canBoxDynComposite(a, getRecord, getUnion, visiting));
     }
     default:
       return false;
@@ -5456,7 +5550,9 @@ export function canExitIslandToType(
 ): boolean {
   if (canCrossIslandBoundary(t, getRecord, getUnion)) return true;
   // Uint8Array exits with a validated kind check + copy (engine Buffers
-  // pass — they ARE Uint8Arrays); other element widths stay out.
+  // pass — they ARE Uint8Arrays; engine ArrayBuffers pass too — an
+  // ArrayBuffer maps to this same bytes<u8> value, so Response
+  // .arrayBuffer() lands in a bytes slot); other element widths stay out.
   if (t.kind === "bytes" && t.elem === "u8") return true;
   // `any[]`-declared slots (the jsval-element-array spelling): the engine
   // array exits Array.isArray-gated, elements BY REFERENCE (identity
@@ -5515,18 +5611,10 @@ export function moduleUsesRegex(mod: IrModule): boolean {
   return found;
 }
 
-/** True when the embedded npm graph references fetch — the link switch
- * that pulls scr_fetch.c + its socket/tls/zlib dependencies into the binary (cc.ts) and
- * has the emitted main call scr_fetch_install. A word-boundary scan over
- * the embedded SOURCES, erring toward linking: a false positive costs one
- * dylib reference; a false negative would leave embedded code without the
- * global at runtime. Static builds and fetch-free graphs keep their exact
- * historical link lines. */
-export function moduleUsesFetch(mod: IrModule): boolean {
-  const embedded = mod.embedded;
-  if (embedded && embedded.modules.some((m) => /\bfetch\b/.test(m.source))) return true;
-  // USER-code fetch (the island-backed ambient): its lowering reads the
-  // engine's fetch global — the same jsOp walk shape as moduleUsesZlib.
+/** True when the module contains an intrinsic whose implementation lives
+ * in scr_copying.c. This is the link switch that keeps the optional
+ * Array-copying and typed-array bridge TU out of unrelated binaries. */
+export function moduleUsesCopying(mod: IrModule): boolean {
   let found = false;
   const visit = (v: unknown): void => {
     if (found || v === null || typeof v !== "object") return;
@@ -5534,8 +5622,57 @@ export function moduleUsesFetch(mod: IrModule): boolean {
       for (const item of v) visit(item);
       return;
     }
-    const node = v as { kind?: unknown; op?: unknown; name?: unknown };
-    if (node.kind === "jsOp" && node.op === "globalGet" && node.name === "fetch") {
+    const node = v as { kind?: unknown; method?: unknown };
+    if (
+      node.kind === "arrIntrinsic" &&
+      (node.method === "toReversed" ||
+        node.method === "toSpliced" ||
+        node.method === "with")
+    ) {
+      found = true;
+      return;
+    }
+    if (
+      node.kind === "bytesIntrinsic" &&
+      (node.method === "toReversed" ||
+        node.method === "with" ||
+        node.method === "join" ||
+        node.method === "toArray")
+    ) {
+      found = true;
+      return;
+    }
+    for (const key of Object.keys(v)) visit((v as Record<string, unknown>)[key]);
+  };
+  visit(mod);
+  return found;
+}
+
+/** True when user code lowers static fetch or the embedded npm graph
+ * references dynamic fetch — the link switch that pulls scr_fetch.c +
+ * its socket/tls/zlib dependencies into the binary (cc.ts) and has the
+ * emitted main call scr_fetch_install. For embedded sources, use a
+ * word-boundary scan and err toward linking: a false positive costs one
+ * dylib reference; a false negative would leave embedded code without
+ * the global at runtime. Fetch-free graphs keep their exact historical
+ * link lines. */
+export function moduleUsesFetch(mod: IrModule): boolean {
+  const embedded = mod.embedded;
+  if (embedded && embedded.modules.some((m) => /\bfetch\b/.test(m.source))) return true;
+  // User-code fetch is either the engine global or the static libCall pair.
+  let found = false;
+  const visit = (v: unknown): void => {
+    if (found || v === null || typeof v !== "object") return;
+    if (Array.isArray(v)) {
+      for (const item of v) visit(item);
+      return;
+    }
+    const node = v as { kind?: unknown; op?: unknown; name?: unknown; fn?: unknown };
+    if (
+      (node.kind === "jsOp" && node.op === "globalGet" && node.name === "fetch") ||
+      (node.kind === "libCall" &&
+        typeof node.fn === "string" && node.fn.startsWith("fetch."))
+    ) {
       found = true;
       return;
     }
@@ -6432,7 +6569,12 @@ export function moduleLibNondeterministicSurface(mod: IrModule): string | null {
  * seed on `dynCheck` and `awaitExpr` nodes, which throw on validation
  * failure / promise rejection). */
 export const MAY_THROW_LIB_FNS: ReadonlySet<IrLibFn> = new Set([
+  "fetch.abortTimeout",
+  "fetch.abortAny",
+  "fetch.streamNew",
+  "fetch.streamFrom",
   "num.toFixed",
+  "num.toStringRadix",
   "insp.jsonDyn",
   // diagnostics_channel: publish runs subscribers synchronously (a throw
   // propagates — the documented divergence from triggerUncaughtException);

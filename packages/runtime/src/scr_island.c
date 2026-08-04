@@ -267,14 +267,14 @@ void scr_island_set_netmod(void (*attach)(void *jsctx, void *host_obj), void (*t
  * false when a promise rejects with no reaction attached (tracked here,
  * promise and reason retained), is_handled == true when a handler is
  * attached to it later (the rescission: unlinked and freed — a
- * handled-later rejection never reports). At loop exit the ledger joins
- * scr_report_unhandled_rejections through the hook registered at boot:
- * the FIRST never-observed rejection prints in the static runtime's exact
- * voice ("Unhandled promise rejection: <String(reason)>", stderr, exit 1
- * — an Error reason renders "name: message" through its toString, same
- * as the static ledger). Retaining the promise value keeps its identity
- * stable for the rescission (the engine cannot recycle the object while
- * the ledger holds it). */
+ * handled-later rejection never reports). At the completed microtask
+ * checkpoint the ledger joins scr_report_unhandled_rejections through
+ * the hook registered at boot: the FIRST never-observed rejection prints
+ * in the static runtime's exact voice ("Unhandled promise rejection:
+ * <String(reason)>", stderr, exit 1 — an Error reason renders "name:
+ * message" through its toString, same as the static ledger). Retaining
+ * the promise value keeps its identity stable for the rescission (the
+ * engine cannot recycle the object while the ledger holds it). */
 typedef struct IslRejection {
   JSValue promise; /* owned; identity for the rescission */
   JSValue reason;  /* owned */
@@ -555,10 +555,13 @@ static void isl_init(void) {
    * progress exactly where Node runs its microtasks. */
   scr_loop_set_io(isl_io_pending, isl_io_poll);
   /* Unhandled island rejections: tracked as they happen (and rescinded
-   * when handled later), reported at loop exit through the SAME report the
-   * static promise ledger uses — one voice, exit 1, like Node. */
+   * when handled later), reported at the same completed microtask
+   * checkpoint as the static promise ledger — one voice, exit 1, like
+   * Node. The report hook drains engine jobs first so a same-checkpoint
+   * handler attachment gets its chance to rescind. */
   JS_SetHostPromiseRejectionTracker(isl_rt, isl_rejection_tracker, NULL);
-  scr_loop_set_island_rejections(isl_report_rejections);
+  scr_loop_set_island_rejections(isl_report_rejections,
+                                 scr_island_drain_jobs);
   /* Armed island timers (AbortSignal.timeout) cap the loop's idle sleep
    * so they fire on time while the poller waits on socket readiness —
    * without keeping the loop alive by themselves (Node's unref'd timer).
@@ -1624,6 +1627,25 @@ ScrJsval *scr_jsval_call(ScrJsval *f, int argc, ScrJsval **argv) {
   JSValue *args = argc <= 8 ? stack_args : malloc((size_t)argc * sizeof(JSValue));
   for (int i = 0; i < argc; i++) args[i] = argv[i]->v;
   JSValue r = JS_Call(isl_ctx, f->v, JS_UNDEFINED, argc, args);
+  if (args != stack_args) free(args);
+  if (JS_IsException(r)) {
+    isl_bridge_exception();
+    return NULL;
+  }
+  return isl_cell_new(r);
+}
+
+/* Call an already-resolved computed member with its original receiver. The
+ * frontend performs GetValue before argument evaluation, then arrives here
+ * after the arguments are ready; keeping callee and receiver separate avoids
+ * a second getter read while preserving method `this`. */
+ScrJsval *scr_jsval_call_this(ScrJsval *f, ScrJsval *receiver, int argc,
+                              ScrJsval **argv) {
+  isl_entry();
+  JSValue stack_args[8];
+  JSValue *args = argc <= 8 ? stack_args : malloc((size_t)argc * sizeof(JSValue));
+  for (int i = 0; i < argc; i++) args[i] = argv[i]->v;
+  JSValue r = JS_Call(isl_ctx, f->v, receiver->v, argc, args);
   if (args != stack_args) free(args);
   if (JS_IsException(r)) {
     isl_bridge_exception();
@@ -2743,8 +2765,10 @@ static JSValue isl_host_exit(JSContext *ctx, JSValueConst this_val, int argc,
  * mirrored here by the shim's setter, read by the emitted main after the
  * loop drains — Node's a-program-that-sets-it-and-returns contract. */
 static int isl_exit_code = 0;
+static size_t isl_exit_code_version = 0;
 
 int scr_island_exit_code(void) { return isl_exit_code; }
+size_t scr_island_exit_code_version(void) { return isl_exit_code_version; }
 
 static JSValue isl_host_set_exit_code(JSContext *ctx, JSValueConst this_val,
                                       int argc, JSValueConst *argv) {
@@ -2753,6 +2777,7 @@ static JSValue isl_host_set_exit_code(JSContext *ctx, JSValueConst this_val,
   int32_t code = 0;
   JS_ToInt32(ctx, &code, argv[0]);
   isl_exit_code = code;
+  isl_exit_code_version++;
   return JS_UNDEFINED;
 }
 
@@ -9620,19 +9645,30 @@ ScrStr *scr_jsval_exit_str(ScrJsval *v) {
   return isl_js_to_str(v->v);
 }
 
-/* Validated Uint8Array exit: the engine value must be a Uint8Array
- * (engine Buffers are Uint8Array subclasses and pass — matching the
- * static world, where Buffer IS bytes<u8>); the payload COPIES out as a
- * fresh u8 bytes value, the boundary's aliasing stance. NULL = the
- * boundary TypeError was thrown (lying declaration). */
+/* Validated bytes<u8> exit: the engine value must be one of the
+ * spellings the STATIC world calls bytes<u8>, since that is the only
+ * distinction the declared type can carry across — a Uint8Array (engine
+ * Buffers are Uint8Array subclasses and pass, matching Buffer IS
+ * bytes<u8>) or an ArrayBuffer (storage is all an ArrayBuffer is, and
+ * the frontend maps it to the SAME u8 bytes value its views are, so an
+ * engine ArrayBuffer — what Response.arrayBuffer() resolves to — exits
+ * here too; a SharedArrayBuffer has no mapping and stays out). Element-
+ * reinterpreting views (Uint16Array, Float64Array, ...) are a different
+ * bytes kind and keep the refusal. The payload COPIES out as a fresh u8
+ * bytes value, the boundary's aliasing stance. NULL = the boundary
+ * TypeError was thrown (lying declaration). */
 ScrBytes *scr_jsval_exit_bytes(ScrJsval *v) {
   isl_entry();
-  if (JS_GetTypedArrayType(v->v) != JS_TYPED_ARRAY_UINT8) {
-    isl_exit_fail("a Uint8Array", v);
+  size_t n = 0;
+  uint8_t *data = NULL;
+  if (JS_GetTypedArrayType(v->v) == JS_TYPED_ARRAY_UINT8) {
+    data = JS_GetUint8Array(isl_ctx, &n, v->v);
+  } else if (JS_IsArrayBuffer(v->v)) {
+    data = JS_GetArrayBuffer(isl_ctx, &n, v->v);
+  } else {
+    isl_exit_fail("a Uint8Array or ArrayBuffer", v);
     return NULL;
   }
-  size_t n = 0;
-  uint8_t *data = JS_GetUint8Array(isl_ctx, &n, v->v);
   if (!data) {
     if (JS_HasException(isl_ctx)) { /* detached buffer and friends */
       isl_bridge_exception();

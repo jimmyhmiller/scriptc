@@ -282,6 +282,10 @@ export const ARRAY_METHODS = new Set([
   "includes",
   "join",
   "slice",
+  "toReversed",
+  "toSpliced",
+  "toSorted",
+  "with",
 ]);
 
 /** The lowered Map<K, V> method surface. Like ARRAY_METHODS, membership is
@@ -340,7 +344,16 @@ export const STR_METHODS: Record<
   { method: IrStrIntrinsicMethod; result: IrType; minArgs: number; maxArgs: number }
 > = {
   charCodeAt: { method: "charCodeAt", result: F64, minArgs: 1, maxArgs: 1 },
+  // codePointAt's RESULT is the interned `number | undefined` union, not
+  // this fixed type — the lowering substitutes it (JS answers undefined
+  // past the end, which NaN could not spell without diverging).
+  codePointAt: { method: "codePointAt", result: F64, minArgs: 1, maxArgs: 1 },
   charAt: { method: "charAt", result: STRING, minArgs: 1, maxArgs: 1 },
+  // The STRING-pattern replace/replaceAll (regex patterns lowered earlier
+  // as regexIntrinsic). replace rewrites the FIRST occurrence, replaceAll
+  // every one; the replacement honors GetSubstitution's escapes.
+  replace: { method: "replaceStr", result: STRING, minArgs: 2, maxArgs: 2 },
+  replaceAll: { method: "replaceAllStr", result: STRING, minArgs: 2, maxArgs: 2 },
   indexOf: { method: "indexOf", result: F64, minArgs: 1, maxArgs: 2 },
   // includes with a position argument is indexOf's clamp exactly (the
   // spec routes both through StringIndexOf) — the emitter composes
@@ -360,12 +373,12 @@ export const STR_METHODS: Record<
   // deprecated twins — same behavior, per spec).
   trimLeft: { method: "trimStart", result: STRING, minArgs: 0, maxArgs: 0 },
   trimRight: { method: "trimEnd", result: STRING, minArgs: 0, maxArgs: 0 },
-  // The STRING-separator split, no limit (the lib's limit parameter
-  // fences by arity here; regex separators lowered earlier as
-  // regexIntrinsic). Empty separator splits per UTF-16 code unit —
-  // astral halves become U+FFFD (SEMANTICS.md divergence 2, the same
-  // substitution the island's boundary marshal applied).
-  split: { method: "split", result: arrayOf(STRING), minArgs: 1, maxArgs: 1 },
+  // The STRING-separator split, with the spec's optional ToUint32 limit
+  // (regex separators lowered earlier as regexIntrinsic). Empty separator
+  // splits per UTF-16 code unit — astral halves become U+FFFD
+  // (SEMANTICS.md divergence 2, the same substitution the island's
+  // boundary marshal applied).
+  split: { method: "split", result: arrayOf(STRING), minArgs: 1, maxArgs: 2 },
   // padStart/padEnd with the fill omitted: Node pads with " " — the
   // lowering completes the default (lowerStringMethodCall).
   padStart: { method: "padStart", result: STRING, minArgs: 1, maxArgs: 2 },
@@ -448,7 +461,11 @@ export const ISLAND_SURFACE = {
   } as Record<string, IslandFnEntry | undefined>,
   /** Methods on `string` receivers beyond the static strIntrinsic set
    * (split/pad/trimStart/trimEnd moved to STR_METHODS — static now).
-   * replace/replaceAll take STRING patterns (no regex is declared). `at`
+   * replace/replaceAll are declared here for their REPLACER overload only:
+   * the string-pattern forms lower statically (STR_METHODS), and
+   * lowerStringMethodCall falls through to the island when the second
+   * argument is not a string, so a static build fences SC2012 rather than
+   * handing a func to the strIntrinsic signature. No regex is declared. `at`
    * returns `string`: out of range, the engine yields undefined and the
    * validated exit refuses it with a catchable TypeError (the documented
    * divergence from `string | undefined`). */
@@ -1186,7 +1203,7 @@ export const BUILTIN_MODULE_FENCE_HINTS: Record<string, Record<string, string | 
   },
   "stream/consumers": {
     arrayBuffer:
-      "no free-standing ArrayBuffer value exists here (typed arrays own their storage) — " +
+      "the ArrayBuffer-returning collector has no lowering here — " +
       "buffer(stream) collects the same bytes as a Buffer",
     blob:
       "Blob values have no representation in a compiled binary — " +
@@ -1383,6 +1400,16 @@ export const BUILTIN_MODULE_FENCE_HINTS: Record<string, Record<string, string | 
         "console.log/info/debug (stdout) and console.error/warn (stderr) are the supported " +
         "console surface (arguments render with Node's console semantics: strings verbatim, " +
         "everything else through the static util.inspect)";
+    } else if (container === "TextEncoder") {
+      hint =
+        "the inline new TextEncoder().encode(s) form and same-scope const store-then-call " +
+        "(const encoder = new TextEncoder(); encoder.encode(s)) compile; captured/imported " +
+        "instances and other members need a runtime object representation";
+    } else if (container === "TextDecoder") {
+      hint =
+        "the inline new TextDecoder().decode(bytes) form and same-scope const store-then-call " +
+        "(const decoder = new TextDecoder(); decoder.decode(bytes)) compile; captured/imported " +
+        "instances, streaming state, and other members need a runtime object representation";
     } else if (member === "prototype") {
       hint =
         "prototype objects are not values here (method lookup is static) — call the method on an instance instead";

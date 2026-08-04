@@ -17,7 +17,7 @@ import type { ScrDiagnostic } from "../../diagnostics/diagnostic.js";
 import { mixinFnShapeOf } from "./lower-mixins.js";
 import { bufEncoding, dynStringReceiver, lowerArrayFromCall, lowerDynArrayFilterCall, lowerDynArrayFlatMapCall, lowerGroupByStaticCall, lowerIteratorHelperCall, lowerObjectAssignIndexShape, lowerObjectFromEntriesCall, lowerObjectIterOverIndexShape, lowerRegexMethodCall, lowerStringMethodCall, lowerTupleReadMethodCall } from "./lower-containers.js";
 import { lowerChildStreamMethodCall, lowerCreateRequireCall, lowerDirentMethodCall, lowerPerfHooksCall, lowerProcStreamMethodCall, lowerReflectApplyCall, lowerWatcherMethodCall } from "./lower-builtins.js";
-import { droppableStatic, lowerPromiseAllTupleCall, lowerPromiseRejectCall, probeLower, templateRawTextOf } from "./lower-exprs.js";
+import { droppableStatic, lowerPromiseAllTupleCall, lowerPromiseRejectCall, lowerRuntimeKeyPresence, probeLower, templateRawTextOf } from "./lower-exprs.js";
 import { httpClientFnBindingOf, isStreamUndefCallExpr, lowerHttpClientFnCall } from "./lower-server.js";
 import { EMITTER_API_MEMBERS, exactInstanceClassOf, findGenericMethodOn, lowerClassGenericMethodCall, lowerStaticMethodCall, type ClassInfo } from "./lower-classes.js";
 import { emitterRooted, lowerEmitterMethodCall } from "./lower-emitter.js";
@@ -3226,6 +3226,12 @@ export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
       ts.isPropertyAccessExpression(expr.expression) &&
       L.isIslandExpr(expr.expression.expression)
     ) {
+      // Typed fetch/Web Streams handles map to island values under
+      // --dynamic, but their inventory still owns which methods exist.
+      // Reject unsupported rows before the universal jsval method path.
+      L.fenceStaticResponseMember(expr.expression, "call");
+      L.fenceStaticHeadersMember(expr.expression, "call");
+      L.fenceStaticReadableStreamMember(expr.expression, "call");
       const receiver = L.lowerExpr(expr.expression.expression);
       // A checker-`any` receiver whose VALUE lives in the checked-dynamic tree (a
       // checked-dynamic local behind the any-typed spelling — the JS
@@ -3874,7 +3880,9 @@ export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
         L.lowerPromiseStaticCall(expr, expr.expression) ??
         lowerPromiseRejectCall(L, expr, expr.expression) ??
         // Before the island path: regex-argument replace/replaceAll/split
-        // lower STATICALLY; only the string-pattern overloads are island.
+        // lower STATICALLY, as do the string-pattern forms (strIntrinsic).
+        // Only replace/replaceAll's REPLACER overload — a function second
+        // argument — is island.
         L.lowerRegexMethodCall(expr, expr.expression) ??
         L.lowerUrlMethodCall(expr, expr.expression) ??
         L.lowerSearchParamsMethodCall(expr, expr.expression) ??
@@ -3942,6 +3950,19 @@ export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
         // hasOwnProperty on a program class CONSTRUCTOR — own statics are
         // compile-time-known, so a literal key folds to a constant.
         lowerClassHasOwnPropertyCall(L, expr, expr.expression) ??
+        // Response constructor-object operations are unsupported in both
+        // tiers. Keep their SC2020 inventory contract ahead of the island
+        // and generic-call fallbacks (Response.json otherwise reports the
+        // generic SC1090 fence).
+        L.fenceUnsupportedFetchConstructorMember(expr.expression) ??
+        // Static fetch responses are checked-dynamic handles, but the
+        // adopted undici declaration exposes a wider API than that handle.
+        // Fence unimplemented members before either the island or generic
+        // dyn receiver path can compile them into a runtime missing-method
+        // failure. Dynamic-only rows pass through these checks unchanged.
+        L.fenceStaticResponseMember(expr.expression, "call") ??
+        L.fenceStaticHeadersMember(expr.expression, "call") ??
+        L.fenceStaticReadableStreamMember(expr.expression, "call") ??
         L.lowerIslandMethodCall(expr, expr.expression) ??
         // Dyn receivers (JSON.parse-derived `unknown`/`any` values) —
         // validated-extract, then the static machinery. After the island
@@ -4034,7 +4055,31 @@ export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
           );
         }
       }
+      // The receiver's class may have POISONED during collection, in which
+      // case its real blocker is sitting in deferredDiags waiting for a
+      // reference to make it relevant. Reaching this catch-all IS that
+      // reference: without the flush the only thing reported is the generic
+      // "method calls like 'E.foo'" — and since one bad field rejects a
+      // whole class, a single unreported field can produce thousands of
+      // these with nothing anywhere naming the cause (the sibling
+      // constructor fence even promises "see its own diagnostic"). Flush
+      // first so the field speaks, then fall through to the fence as before.
+      {
+        const recvSym = L.typeOf(expr.expression.expression).getSymbol();
+        if (recvSym) L.flushDeferred(recvSym);
+      }
       L.unsupported("SC1090", expr, `method calls like '${expr.expression.getText()}'`);
+    }
+
+    // The element spelling of an unsupported native Web method must fence
+    // before lowering the callee into a checked-dynamic keyed read.
+    if (ts.isElementAccessExpression(expr.expression)) {
+      const headersIterator = L.lowerDynamicHeadersIteratorCall(expr, expr.expression);
+      if (headersIterator) return headersIterator;
+      L.fenceUnsupportedFetchConstructorMember(expr.expression);
+      L.fenceStaticResponseMember(expr.expression, "call");
+      L.fenceStaticHeadersMember(expr.expression, "call");
+      L.fenceStaticReadableStreamMember(expr.expression, "call");
     }
 
     // The ELEMENT spelling of a primitive method call — `x['toString']()`,
@@ -4466,6 +4511,7 @@ export const DYN_DISPATCH_METHODS = new Set([
   "setEncoding", "setDefaultEncoding", "setTimeout", "read", "isPaused",
   "writeHead", "setHeader", "getHeader", "hasHeader", "removeHeader",
   "getHeaders", "getHeaderNames", "appendHeader", "flushHeaders",
+  "append", "delete", "get", "getSetCookie", "has", "set",
   "writeContinue", "writeEarlyHints", "cork", "uncork", "addTrailers",
   "ref", "unref", "address", "setNoDelay", "setKeepAlive", "connect",
   "resetAndDestroy", "destroySoon",
@@ -4478,6 +4524,15 @@ export const DYN_DISPATCH_METHODS = new Set([
   // server ops; no other dyn prototype declares either name, so the
   // remainder keeps the stored-member answers.
   "listen", "close",
+  // The native WHATWG readable-stream and AbortSignal handles used by
+  // static fetch. These route through SCR_DYN_HANDLE dispatch just like
+  // the http/net names above.
+  "getReader", "cancel", "releaseLock", "enqueue", "error",
+  "throwIfAborted", "addEventListener", "removeEventListener",
+  "dispatchEvent",
+  "preventDefault", "stopPropagation", "stopImmediatePropagation",
+  "composedPath",
+  "json", "text", "bytes",
   // Promise.prototype (SCR_DYN_PROMISE receivers): the reaction trio
   // rides the fiber machinery (scr_dyn_promise_then); on every other dyn
   // kind then/catch/finally answer the stored-member path (OBJ own
@@ -4847,6 +4902,41 @@ const inliningPredicates = new Set<ts.Symbol>();
       }
       if (operand.type.kind !== "f64" || digits.type.kind !== "f64") return null;
       return { kind: "libCall", fn: "num.toFixed", args: [operand, digits], type: STRING, loc };
+    }
+    // `n.toString(radix)`: an EXPLICIT radix argument (the no-argument
+    // spelling is the plain toString above). The optional parameter also
+    // admits undefined, which the spec defaults to 10 — the same
+    // preserve-effects-then-default shape toFixed uses for its 0.
+    if (name === "toString" && recvKind === "f64" && call.arguments.length === 1) {
+      const operand = L.lowerExpr(recv);
+      let radix = L.lowerExpr(call.arguments[0]!);
+      const ten: IrExpr = { kind: "numLit", value: 10, type: F64, loc: radix.loc };
+      const defaultUnitRadix = (value: IrExpr): IrExpr =>
+        droppableStatic(value)
+          ? ten
+          : {
+              kind: "seqExpr",
+              stmts: [{ kind: "exprStmt", expr: value, loc: value.loc }],
+              result: ten,
+              type: F64,
+              loc: value.loc,
+            };
+      if (radix.type.kind === "undefinedT" || radix.type.kind === "void") {
+        radix = defaultUnitRadix(radix);
+      } else if (radix.type.kind === "union") {
+        const def = L.unions.get(radix.type.unionId);
+        if (def?.arms.every(isUnitType)) {
+          radix = defaultUnitRadix(radix);
+        } else if (
+          def?.arms.length === 2 &&
+          def.arms.some((arm) => arm.kind === "f64") &&
+          def.arms.some((arm) => arm.kind === "undefinedT")
+        ) {
+          radix = { kind: "nullish", left: radix, right: ten, type: F64, loc: radix.loc };
+        }
+      }
+      if (operand.type.kind !== "f64" || radix.type.kind !== "f64") return null;
+      return { kind: "libCall", fn: "num.toStringRadix", args: [operand, radix], type: STRING, loc };
     }
     // Number.prototype.toLocaleString("en-US") — the spec makes it
     // NumberFormat(locale).format(this), so the en-US embedded formatter
@@ -7276,6 +7366,19 @@ export function lowerPromiseMethodCall(L: Lowerer, call: ts.CallExpression,
       }
       if (probed?.type.kind !== "record") return null;
       const shape = L.shapes.get(probed.type.shapeId);
+      // An INDEX-SIGNATURE record: its own-key set is the declared fields
+      // plus the overflow map's live entries — exactly what `k in r`
+      // answers here (a record has no prototype chain, so own-ness and
+      // membership coincide), so both spellings share one interned helper.
+      // The guard-table idiom this unblocks is scriptc's own `own()`:
+      //   Object.hasOwn(table, key) ? table[key] : undefined
+      // over a Record<string, T | undefined>.
+      if (shape && shape.indexValue && !shape.tuple) {
+        // JS evaluates the OBJECT first, then the key.
+        const presence = lowerRuntimeKeyPresence(L, keyNode, recvNode, locOf(call), true);
+        if (presence) return presence;
+        return null;
+      }
       if (!shape || shape.tuple || shape.indexValue || shapeHasAccessorSlots(shape)) return null;
       const loc = locOf(call);
       const receiver = L.lowerExpr(recvNode);

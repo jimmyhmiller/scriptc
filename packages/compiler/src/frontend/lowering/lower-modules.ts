@@ -6,16 +6,17 @@ import * as ts from "../ts7/adapter.js";
 import type { Lowerer } from "./lowerer.js";
 import { dirname as dirnamePath, resolve as resolvePath } from "node:path";
 import { NpmGraphBuilder, packageNameOfPath, probeNodeImportRefusal, probeNodeRequireRefusal } from "../npm.js";
-import { isNpmStaticPackage } from "../npm-static.js";
+import { isNpmStaticPackage, npmStaticPackageOfPath } from "../npm-static.js";
+import { resolveBareModule } from "../resolve.js";
 import { isJsSourceFileName, isRelativeSpecifier } from "../shared.js";
 import { canonicalBuiltinModule, cjsExportAssignmentOf, cjsExportDiscardReason, isCjsJsFile, isJsSourceFile, isRequireStatement, locOf, makeCycleAdmission, orderedImportsOf, resolveImport, resolveNpmImport } from "../program.js";
 import type { CycleEdge } from "../program.js";
 import { invalidJsonModuleDiag, npmEmbedFailedDiag, requiresDynamicImportDiag } from "../../diagnostics/diagnostic.js";
-import { BOOL, DYN, IrClassDef, IrExpr, IrFunction, IrGlobal, IrRecordShape, IrStmt, IrUnionDef, JSVAL, RUNTIME_ERROR_CLASSES, STRING, SrcLoc, VOID, arrayOf, canConvertToDyn, isUnitType } from "../../ir/nodes.js";
+import { BOOL, DYN, IrClassDef, IrExpr, IrFunction, IrGlobal, IrRecordShape, IrStmt, IrType, IrUnionDef, JSVAL, RUNTIME_ERROR_CLASSES, STRING, SrcLoc, VOID, arrayOf, canConvertToDyn, isUnitType } from "../../ir/nodes.js";
 import { ENTRY_NAME, PoisonError, boundIdentifiersOf, dynFallbackType, dynUndefinedExpr, importCallHandleType, newFnCtx, uncheckedOverloadHandleCall } from "./lowerer.js";
-import { builtinMemberRequireDecl, builtinNamespaceDestructureModuleOf, createRequireBindingDecl, createRequireNamespaceDecl, createRequireSpecOf, isPromisifyCall } from "./lower-builtins.js";
+import { builtinMemberRequireDecl, builtinNamespaceDestructureModuleOf, createRequireBindingDecl, createRequireNamespaceDecl, createRequireSpecOf, isPromisifyCall, textCodecBindingDecl } from "./lower-builtins.js";
 import { bindingContextualGenericFnNodeOf, bindingGenericFnAliasInfoOf, bindingGenericFnInfoOf, bindingGenericFnNodeOf, deadUnmappableBinding, implicitLocalFnInfoOf, implicitLocalFnNodeOf, nullishGenericBindingUnitOf } from "./lower-calls.js";
-import { isVarDeclared, provenanceElidedConstDecl } from "./lower-stmts.js";
+import { isVarDeclared, numericIteratorSourceOf, provenanceElidedConstDecl } from "./lower-stmts.js";
 import { streamClassAliasDecl } from "./lower-stream.js";
 import { stdlibGlobalAliasDecl } from "./surfaces.js";
 import { collectNamespaceStmt, nsPathPrefix, trapDeclRootOf } from "./lower-namespaces.js";
@@ -255,6 +256,12 @@ export interface FileParts {
           continue;
         }
         const spec = specNode.text;
+        // --external-types owns this exact module interpretation. Even when
+        // an install happens to resolve the same name (or --npm-static auto
+        // selects its package), the declaration mapping promises no npm or
+        // island runtime implementation; the preflight/import-use SC1010
+        // fences are the whole story.
+        if (L.externalTypes.has(spec)) continue;
         const npm = resolveNpmImport(fp.sf.fileName, spec);
         // --npm-static: an opted-in package that made it through preflight
         // is a PROGRAM-MODULE dependency — its entry sits in the module
@@ -277,15 +284,15 @@ export interface FileParts {
         // specifier (previously it lowered to NOTHING: not an npm import,
         // and node_modules files never lower as program modules — the
         // import silently dropped).
-        const relPkg =
-          npm === null && isRelativeSpecifier(spec)
-            ? packageNameOfPath(resolvePath(dirnamePath(fp.sf.fileName), spec))
-            : null;
+        const relPath = npm === null && isRelativeSpecifier(spec)
+          ? resolvePath(dirnamePath(fp.sf.fileName), spec)
+          : null;
+        const relPkg = relPath === null ? null : packageNameOfPath(relPath);
         const relIsJs =
           relPkg !== null && !/\.(ts|tsx|mts|cts)$/.test(spec);
         // A relative import INTO an opted-in --npm-static package is the
         // program-module path too (preflight resolved the file edge).
-        if (relIsJs && isNpmStaticPackage(relPkg)) continue;
+        if (relIsJs && relPath !== null && npmStaticPackageOfPath(relPath) !== null) continue;
         if (!npm && !relIsJs) continue;
         // An edge Node's RUNTIME resolution refuses at startup (types
         // resolved, but the exports target ships no JS — the types-only
@@ -402,6 +409,10 @@ export interface FileParts {
         ts.isStringLiteralLike(node.arguments[0])
       ) {
         const spec = node.arguments[0].text;
+        if (L.externalTypes.has(spec)) {
+          ts.forEachChild(node, visit);
+          return;
+        }
         const mapKey = `${sf.fileName}\u0000${spec}`;
         if (!L.dynImports.has(mapKey)) {
           // The program's OWN modules first, by the checker's resolution
@@ -457,11 +468,12 @@ export interface FileParts {
           !spec.startsWith("#") &&
           probeNodeRequireRefusal(cr.baseFile.fileName, spec) === null
         ) {
-          const pkgName = spec.startsWith("@")
-            ? spec.split("/").slice(0, 2).join("/")
-            : spec.split("/")[0]!;
           const mapKey = `${cr.baseFile.fileName}\u0000${spec}`;
-          if (!L.createRequireImports.has(mapKey) && !isNpmStaticPackage(pkgName)) {
+          const staticResolution = resolveBareModule(cr.baseFile.fileName, spec);
+          if (
+            !L.createRequireImports.has(mapKey) &&
+            !(staticResolution !== null && isNpmStaticPackage(staticResolution.packageName))
+          ) {
             const before = builder.errors.length;
             const entryKey = builder.addRequire(cr.baseFile.fileName, spec);
             for (const err of builder.errors.slice(before)) {
@@ -1068,6 +1080,19 @@ export function collectGlobals(L: Lowerer, sf: ts.SourceFile, topStmts: ts.State
         // probes below would otherwise claim the call-initializer shape
         // and put its fences on the build.
         if (provenanceElidedConstDecl(L, decl)) continue;
+        // A stored built-in numeric value iterator has no first-class
+        // global representation. Its same-%init for-of uses are backed by
+        // hidden source/cursor/done locals registered when the declaration
+        // lowers; skip the unmappable iterator global here so collection
+        // does not fence that statically closed protocol path.
+        // Cross-function or exported uses still fence at reference sites.
+        if (
+          isConst &&
+          ts.isIdentifier(decl.name) &&
+          numericIteratorSourceOf(L, decl.initializer) !== null
+        ) {
+          continue;
+        }
         // The trap/nullish/dead classification probes below resolve
         // symbols INSIDE the initializer, and resolution can fence (the
         // cross-block merged-namespace SC1090, resolveValueSymbol →
@@ -1247,6 +1272,10 @@ export function collectGlobals(L: Lowerer, sf: ts.SourceFile, topStmts: ts.State
         // stdlibGlobalAliasDecl; the statement lowering skips it by the
         // same test).
         if (isConst && stdlibGlobalAliasDecl(L, decl.name, decl.initializer)) continue;
+        // Stored default TextEncoder/TextDecoder instances are the same
+        // compile-time alias plumbing as their statement lowering: calls
+        // trace this const initializer, so no module global exists.
+        if (isConst && textCodecBindingDecl(L, decl.name, decl.initializer)) continue;
         // Destructuring declarations register EVERY bound identifier (the
         // desugar in the init function assigns the pre-registered globals,
         // exactly like plain declarations).
@@ -1691,10 +1720,14 @@ export function collectGlobals(L: Lowerer, sf: ts.SourceFile, topStmts: ts.State
    * the body. Top-level var statements assign the pre-registered globals
    * instead of declaring locals. */
   export function lowerFileInit(L: Lowerer, sf: ts.SourceFile, stmts: ts.Statement[], name: string): IrFunction {
-    L.fnStack.push(newFnCtx(false, null, null, VOID));
+    const isAsync = L.asyncInitFiles.has(sf);
+    const ctx = newFnCtx(false, null, null, VOID);
+    ctx.isAsync = isAsync;
+    L.fnStack.push(ctx);
     try {
       const loc0: SrcLoc = { file: sf.fileName, start: 0, end: 0 };
       const header: IrStmt[] = [];
+      const asyncDeps: { completionId: string; loc: SrcLoc; cycleInternal: boolean }[] = [];
       const guardId = L.moduleGuardOf.get(sf);
       if (guardId !== undefined) {
         header.push({
@@ -1726,13 +1759,99 @@ export function collectGlobals(L: Lowerer, sf: ts.SourceFile, topStmts: ts.State
           const depInit = L.initNameOf.get(dep);
           if (depInit !== undefined) {
             const loc = locOf(stmt);
-            header.push({
-              kind: "exprStmt",
-              expr: { kind: "call", callee: depInit, args: [], type: VOID, loc },
+            const depAsync = L.asyncInitFiles.has(dep);
+            if (depAsync && !isAsync) {
+              L.unsupported(
+                "SC1090",
+                stmt,
+                `loading '${dep.fileName}' from a CommonJS module ` +
+                  "(the required ES-module graph uses top-level await; use import() instead)",
+              );
+            }
+            const call: IrExpr = {
+              kind: "call",
+              callee: depInit,
+              args: [],
+              type: depAsync ? { kind: "promise", inner: VOID } : VOID,
               loc,
-            });
+            };
+            if (depAsync) {
+              // Start every dependency in source order before waiting for
+              // any of them. ECMAScript's module evaluator continues into
+              // later sibling dependencies while an earlier one is
+              // suspended; the importer body waits for all of them.
+              const p = L.declareHiddenLocal("%depInit", { kind: "promise", inner: VOID });
+              header.push({ kind: "varDecl", localId: p.id, init: call, loc });
+              const sfCycle = L.asyncCycleRepresentativeOf.get(sf);
+              const depCycle = L.asyncCycleRepresentativeOf.get(dep);
+              const cycleInternal = sfCycle !== undefined && sfCycle === depCycle;
+              // An importer outside the requested member's SCC waits for
+              // the SCC's RUNTIME root, not merely that member's promise.
+              // Another earlier sibling can already have entered the cycle
+              // through a different member; a non-root member may complete
+              // while the root remains suspended. The eager spawn above has
+              // published the root by the time it returns. Internal edges
+              // keep the member promise: their guard-hit completion is what
+              // breaks recursive evaluation without an await hop.
+              const completionId =
+                !cycleInternal && depCycle !== undefined
+                  ? L.asyncCyclePromiseOf.get(dep)!
+                  : p.id;
+              asyncDeps.push({
+                completionId,
+                loc,
+                cycleInternal,
+              });
+            } else {
+              header.push({ kind: "exprStmt", expr: call, loc });
+            }
           }
         }
+      }
+      if (asyncDeps.length === 1) {
+        const dep = asyncDeps[0]!;
+        const promiseT: IrType = { kind: "promise", inner: VOID };
+        const value: IrExpr = {
+          kind: "varRef",
+          localId: dep.completionId,
+          type: promiseT,
+          loc: dep.loc,
+        };
+        header.push({
+          kind: "exprStmt",
+          expr: dep.cycleInternal
+            ? { kind: "intrinsic", name: "module.await", args: [value], type: VOID, loc: dep.loc }
+            : { kind: "awaitExpr", value, type: VOID, loc: dep.loc },
+          loc: dep.loc,
+        });
+      } else if (asyncDeps.length > 1) {
+        const promiseT: IrType = { kind: "promise", inner: VOID };
+        const loc = asyncDeps[0]!.loc;
+        const entries: IrExpr = {
+          kind: "arrayLit",
+          elems: asyncDeps.map((dep) => ({
+            kind: "varRef",
+            localId: dep.completionId,
+            type: promiseT,
+            loc: dep.loc,
+          })),
+          type: arrayOf(promiseT),
+          loc,
+        };
+        const all: IrExpr = {
+          kind: "intrinsic",
+          name: "promise.all",
+          args: [entries],
+          type: promiseT,
+          loc,
+        };
+        header.push({
+          kind: "exprStmt",
+          expr: asyncDeps.every((dep) => dep.cycleInternal)
+            ? { kind: "intrinsic", name: "module.await", args: [all], type: VOID, loc }
+            : { kind: "awaitExpr", value: all, type: VOID, loc },
+          loc,
+        });
       }
       // Module-scope `var` hoisting: undefined-armed var globals hold the
       // interned undefined from module entry (before any body statement —
@@ -1796,7 +1915,19 @@ export function collectGlobals(L: Lowerer, sf: ts.SourceFile, topStmts: ts.State
         at++;
       }
       const loc: SrcLoc = { file: sf.fileName, start: 0, end: 0 };
-      return { name, params: [], returnType: VOID, locals: L.ctx.locals, body, loc };
+      return {
+        name,
+        params: [],
+        returnType: VOID,
+        locals: L.ctx.locals,
+        body,
+        ...(isAsync ? { async: true as const } : {}),
+        ...(isAsync ? { asyncCacheGlobal: L.modulePromiseOf.get(sf)! } : {}),
+        ...(L.asyncCyclePromiseOf.has(sf)
+          ? { asyncCycleCacheGlobal: L.asyncCyclePromiseOf.get(sf)! }
+          : {}),
+        loc,
+      };
     } finally {
       L.fnStack.pop();
     }
@@ -1811,9 +1942,26 @@ export function collectGlobals(L: Lowerer, sf: ts.SourceFile, topStmts: ts.State
   export function buildMain(L: Lowerer): IrFunction {
     const loc: SrcLoc = { file: L.entry.fileName, start: 0, end: 0 };
     const entryInit = L.initNameOf.get(L.entry);
-    const body: IrStmt[] =
+    const isAsync = L.asyncInitFiles.has(L.entry);
+    const initCall: IrExpr | null =
       entryInit !== undefined
-        ? [{ kind: "exprStmt", expr: { kind: "call", callee: entryInit, args: [], type: VOID, loc }, loc }]
+        ? {
+            kind: "call",
+            callee: entryInit,
+            args: [],
+            type: isAsync ? { kind: "promise", inner: VOID } : VOID,
+            loc,
+          }
+        : null;
+    const body: IrStmt[] =
+      initCall !== null
+        ? [{
+            kind: "exprStmt",
+            expr: isAsync
+              ? { kind: "awaitExpr", value: initCall, type: VOID, loc }
+              : initCall,
+            loc,
+          }]
         : [];
     // Node's startup refusal (a resolution the graph carries that Node
     // rejects — preflight's Node-order resolution walk — or the module-
@@ -1838,5 +1986,13 @@ export function collectGlobals(L: Lowerer, sf: ts.SourceFile, topStmts: ts.State
         loc: crashLoc,
       });
     }
-    return { name: ENTRY_NAME, params: [], returnType: VOID, locals: [], body, loc };
+    return {
+      name: ENTRY_NAME,
+      params: [],
+      returnType: VOID,
+      locals: [],
+      body,
+      ...(isAsync ? { async: true as const } : {}),
+      loc,
+    };
   }

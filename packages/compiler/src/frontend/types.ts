@@ -9,13 +9,28 @@ import { accessorSlotProp } from "../ir/nodes.js";
 // import path.
 export { typeKey };
 
-/** The island-backed ambient TYPE names of the fetch slice: standard-
- * library interfaces whose VALUES live in the embedded engine (the
- * engine's fetch mints the Response; AbortSignal.timeout mints the
- * signal), so under --dynamic they map to island handles (jsval) exactly
- * like npm-declared types. Checked with declaration provenance in mapType;
- * consumed by the lowerer's badType for the static-build wording. */
-export const ISLAND_AMBIENT_TYPES = ["Response", "RequestInit", "AbortSignal", "Headers"] as const;
+/** The ambient TYPE names of the fetch slice. Under --dynamic their
+ * values live in the embedded engine and map to island handles (jsval).
+ * Static fetch gives Response, RequestInit, AbortSignal, response
+ * Headers, and the readable Web Streams slice native checked-dynamic
+ * handle representations. The Headers constructor itself remains
+ * dynamic-only even though response.headers is native.
+ * Declaration provenance is checked in mapType so user types with the
+ * same names keep their ordinary structural representation. */
+export const ISLAND_AMBIENT_TYPES = [
+  "Response",
+  "RequestInit",
+  "Event",
+  "EventTarget",
+  "AbortSignal",
+  "Headers",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
+  "ReadableStreamDefaultController",
+  "ReadableStreamReadResult",
+  "ReadableStreamReadValueResult",
+  "ReadableStreamReadDoneResult",
+] as const;
 
 /** The frontend's record-shape interner. Records are monomorphic structural
  * shapes: fields sorted by name form the canonical identity, and two types
@@ -531,6 +546,11 @@ export interface TypeMapperCtx {
    * under --dynamic: the package's implementation runs in the embedded
    * engine, so its values are island handles. */
   isNpmFile: (sf: ts.SourceFile) => boolean;
+  /** True for a declaration file explicitly mapped by coverage's
+   * --external-types option. These declarations are trusted as structural
+   * type descriptions for project-owned values, but their imported runtime
+   * bindings are fenced separately by the Lowerer. */
+  isExternalTypeFile: (sf: ts.SourceFile) => boolean;
   /** --dynamic: `any` maps to the island handle type (jsval). Off, `any`
    * stays unmapped and the requires-dynamic diagnostic fires per site. */
   dynamic: boolean;
@@ -830,10 +850,12 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // rule fires only when the type's own identity is declaration-file-
   // declared — interfaces, classes, type literals, and aliases from the
   // .d.ts. The standard library's declaration files are carved out (their
-  // surfaces have static lowerings), and the program's own compiled
-  // modules are never declaration files. Without --dynamic it stays
-  // unmapped; badType reports the per-package requires-dynamic diagnostic
-  // for node_modules types and the generic story otherwise.
+  // surfaces have static lowerings), as are declarations explicitly mapped
+  // by --external-types: those describe project-owned structural data while
+  // the Lowerer fences their imported runtime bindings. The program's own
+  // compiled modules are never declaration files. Without --dynamic this
+  // stays unmapped; badType reports the per-package requires-dynamic
+  // diagnostic for node_modules types and the generic story otherwise.
   const npmSym = widened.getAliasSymbol() ?? widened.getSymbol();
   const npmDecls = npmSym ? checker.declarationsOf(npmSym) : undefined;
   if (
@@ -841,7 +863,7 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     npmDecls.length > 0 &&
     npmDecls.every((d) => {
       const sf = d.getSourceFile();
-      return sf.isDeclarationFile && !ctx.isStdlibFile(sf);
+      return sf.isDeclarationFile && !ctx.isStdlibFile(sf) && !ctx.isExternalTypeFile(sf);
     })
   ) {
     return ctx.dynamic ? JSVAL : null;
@@ -1325,28 +1347,76 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // no-op cast, error-typed listener params accept it, and the `.code`
   // read has its own lowering (errno/syscall/path stay per-member fences).
   if (isStdlibInterface("ErrnoException")) return { kind: "object", className: "%Error" };
-  // The fetch ambient slice (Response, RequestInit, AbortSignal): island-
-  // backed ambient TYPES — the values behind them live in the embedded
-  // engine (fetch's Response, AbortSignal.timeout's signal), so under
-  // --dynamic they map to island handles exactly like npm-declared types,
-  // and every operation on them rides the engine ops with validated exits
-  // at typed boundaries. Provenance, not names: a user's own `interface
-  // Response` maps as a record like any other. Without the flag they stay
-  // unmapped; the use sites report the per-site requires-dynamic story
-  // (the fetch/AbortSignal.timeout lowerings' SC2012, badType's naming
-  // for a bare value of the type).
+  // The fetch ambient slice: under --dynamic these are island handles
+  // exactly like npm-declared types. Static fetch has one deliberately
+  // narrower native representation: Response is an opaque checked-
+  // dynamic capsule consumed only by the Response method lowerings, and
+  // RequestInit is a checked-dynamic options object consumed by native
+  // fetch. AbortSignal, response Headers, and the readable Web Streams
+  // slice are native handles carried by that same checked-dynamic
+  // representation. Provenance, not names: a user's own `interface
+  // Response` maps as a record like any other.
   // Interface OR class declarations (the shipped fallback declares
   // interfaces; @types/node's undici-types declares Response as a class).
+  {
+    const alias = widened.getAliasSymbol();
+    if (
+      !ctx.dynamic &&
+      alias?.name === "ReadableStreamReadResult" &&
+      checker.declarationsOf(alias).some(
+        (d) =>
+          ts.isTypeAliasDeclaration(d) &&
+          ctx.isStdlibFile(d.getSourceFile()),
+      )
+    ) {
+      const elemTs = widened.getAliasTypeArguments()?.[0];
+      const elem =
+        elemTs && elemTs.flags & ts.TypeFlags.Any
+          ? DYN
+          : elemTs
+            ? mapType(elemTs, ctx)
+            : null;
+      if (!elem) return null;
+      return genResultRecord(elem, VOID, ctx.shapes, ctx.unions);
+    }
+  }
+  if (
+    !ctx.dynamic &&
+    psym &&
+    (psym.name === "ReadableStreamReadValueResult" ||
+      psym.name === "ReadableStreamReadDoneResult") &&
+    checker.declarationsOf(psym).some(
+      (d) =>
+        ts.isInterfaceDeclaration(d) &&
+        ctx.isStdlibFile(d.getSourceFile()),
+    )
+  ) {
+    const elemTs = checker.getTypeArguments(widened as ts.TypeReference)[0];
+    const elem =
+      elemTs && elemTs.flags & ts.TypeFlags.Any
+        ? DYN
+        : elemTs
+          ? mapType(elemTs, ctx)
+          : null;
+    if (!elem) return null;
+    return genResultRecord(elem, VOID, ctx.shapes, ctx.unions);
+  }
   if (
     psym &&
     (ISLAND_AMBIENT_TYPES as readonly string[]).includes(psym.name) &&
+    !(
+      psym.name === "ReadableStream" &&
+      checker.declarationsOf(psym).some(
+        (d) => ts.isInterfaceDeclaration(d) && isDeclaredInAmbientNamespace(d, "NodeJS"),
+      )
+    ) &&
     checker.declarationsOf(psym).some(
       (d) =>
         (ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d)) &&
         ctx.isStdlibFile(d.getSourceFile()),
     )
   ) {
-    return ctx.dynamic ? JSVAL : null;
+    return ctx.dynamic ? JSVAL : DYN;
   }
   // ReadonlyMap/ReadonlySet are the SAME runtime values as Map/Set — the
   // readonly-ness is a checker-only view (no mutating members on the
@@ -1424,6 +1494,16 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // DataView and typed-array member surfaces apart; at the IR level both
   // are bytes<u8>.
   if (isStdlibInterface("DataView")) return bytesOf("u8");
+  // ArrayBuffer: the SAME u8 bytes value the views over it are. Storage is
+  // the only thing an ArrayBuffer is, and every view kind that can be
+  // taken over one here (DataView, Uint8Array, Buffer) already IS that
+  // storage — so a shared buffer and its views are one runtime object and
+  // aliasing falls out for free, which is exactly JS's semantics for
+  // `const b = new ArrayBuffer(8); new DataView(b); new Uint8Array(b)`.
+  // Element-reinterpreting views (Uint32Array/Int32Array/Float32Array over
+  // a u8 buffer) keep their fences — those are a different element kind,
+  // not the same bytes. Resizable buffers keep theirs too.
+  if (isStdlibInterface("ArrayBuffer")) return bytesOf("u8");
   // Node's Buffer IS a Uint8Array subclass — ONE runtime representation
   // (the u8 bytes kind). Declared `interface Buffer` by the shipped
   // fallback and by @types/node (whose NonSharedBuffer alias resolves to
@@ -1806,6 +1886,25 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     // builds keep the jsval mapping below (an engine promise is one
     // handle).
     if (arg.flags & ts.TypeFlags.Any && !ctx.dynamic) return { kind: "promise", inner: DYN };
+    // Promise<undefined> and Promise<void | undefined> ARE Promise<void>:
+    // awaiting either yields undefined and there is no second state to tell
+    // apart. This must be decided on the TS type, BEFORE mapping: the union
+    // of void and undefined collapses to a single unit arm, which is not a
+    // mappable union at all, so mapType answers null and the promise — and
+    // with it the whole expression — fenced. tsc produces exactly this
+    // spelling from a rejection swallow: `p.catch(() => undefined)` over a
+    // `Promise<void>` combines to `Promise<void | undefined>`, which is why
+    // that idiom was rejected (along with the `(): undefined =>` form the
+    // diagnostic's own hint recommended, which fenced identically).
+    // `null` deliberately does NOT collapse here: `await p === null` is
+    // observably different from undefined.
+    {
+      const parts = arg.isUnionType() ? arg.getTypes() : [arg];
+      const UNDEF_ISH = ts.TypeFlags.Void | ts.TypeFlags.Undefined;
+      if (parts.length > 0 && parts.every((p) => (p.flags & UNDEF_ISH) !== 0)) {
+        return { kind: "promise", inner: VOID };
+      }
+    }
     const inner = mapType(arg, ctx);
     if (!inner) return null;
     return { kind: "promise", inner };
@@ -2291,6 +2390,31 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     try {
       const byKey = new Map<string, IrType>();
       for (const part of widened.getTypes()) {
+        // A `never` PART is UNINHABITED, so it contributes no arm: `T |
+        // never` IS `T`, and no value can ever carry that tag. tsc normally
+        // absorbs never into its unions, but a DISTRIBUTED conditional
+        // keeps it — `Extract<Big, { kind: "func" }>` intersects every arm
+        // with the filter and the non-matching ones come back never. Mapped
+        // as an arm it lands on the never->f64 slot and the whole union
+        // fails with "its arm 'never' does not compile", which rejects the
+        // enclosing declaration. Standalone never keeps the f64 slot
+        // (nothing observes an uninhabited value).
+        //
+        // ...and so is an EMPTY INTERSECTION, which is the same thing wearing
+        // a different flag. `T & { kind: "a" }` distributes over T's arms and
+        // the non-matching ones intersect to nothing; tsc keeps the
+        // Intersection flag (never is NOT set) while displaying the arm as
+        // "never" and exposing zero properties. Unfiltered, such an arm
+        // reaches mapType, fails, and takes the whole union — and any
+        // declaration mentioning it — down with it.
+        if (
+          (part.flags & ts.TypeFlags.Never) !== 0 ||
+          (part.isIntersectionType() &&
+            checker.getPropertiesOfType(part).length === 0 &&
+            checker.typeToString(part) === "never")
+        ) {
+          continue;
+        }
         // A `void` PART is inhabited only by undefined (`Promise<void> |
         // void` return types, `string | void`): it becomes the undefinedT
         // unit arm, exactly like an undefined part — the value either
@@ -2368,13 +2492,20 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         arms.some(
           (a) =>
             a.kind === "void" || a.kind === "union" ||
-            // Map/Set arms stay out (like func against data arms: no
-            // narrowing test — no discriminant fields on them). REGEX
-            // arms map: `x instanceof RegExp` is their narrowing test
-            // (the skip-utility `string | RegExp` shape), and the arm
+            // REGEX arms map: `x instanceof RegExp` is their narrowing
+            // test (the skip-utility `string | RegExp` shape), and the arm
             // rides the ref machinery like array regex elements.
-            a.kind === "map" || a.kind === "set" || a.kind === "dyn" ||
-            // Generator arms follow the map/set rule: no narrowing test.
+            a.kind === "dyn" ||
+            // Map/Set arms take the PROMISE deal: no narrowing test exists
+            // against a data sibling, but the container-or-absent shape
+            // (`Map<K, V> | undefined`) needs none — the unit tag alone
+            // decides present-vs-absent. This is the type `m.get(k)`
+            // ANSWERS once a nested container is a legal Map value, so
+            // admitting it beside UNIT siblings is what makes reading a
+            // nested container back work at all.
+            ((a.kind === "map" || a.kind === "set") &&
+              !arms.every((b) => b === a || isUnitType(b))) ||
+            // Generator arms keep the blanket fence: no narrowing test.
             a.kind === "generator" ||
             // Func arms map beside ANY sibling: `typeof x === "function"`
             // is the narrowing against data arms (typeofAnswer knows every
@@ -2831,15 +2962,17 @@ function isMappedShape(t: ts.Type): boolean {
 }
 
 /** The record path's provenance fence. Declared shapes (object literals,
- * interfaces, type literals) must come from user code, never a .d.ts — the
- * empty ambient interfaces (Object, Function, Boolean, ...) exist only to
+ * interfaces, type literals) must come from user code or an explicitly
+ * mapped external type surface, never an arbitrary .d.ts — the empty
+ * ambient interfaces (Object, Function, Boolean, ...) exist only to
  * satisfy tsc and must not become zero-field records. Checker-COMPUTED
  * shapes (mapped-type results, intersections) have no user declaration to
  * point at: mapped types pass here and get per-MEMBER provenance in the
  * field walk instead; an intersection passes when every part is itself an
  * ordinary provenance-passing object type (class parts keep their nominal
  * identity and never flatten into a struct). */
-function recordProvenanceOk(t: ts.Type, checker: ts.TypeChecker): boolean {
+function recordProvenanceOk(t: ts.Type, ctx: TypeMapperCtx): boolean {
+  const { checker } = ctx;
   if (t.isIntersectionType()) {
     return t.getTypes().every(
       (part) => {
@@ -2848,7 +2981,7 @@ function recordProvenanceOk(t: ts.Type, checker: ts.TypeChecker): boolean {
           !(partSym && partSym.flags & ts.SymbolFlags.Class) &&
           checker.getCallSignatures(part).length === 0 &&
           checker.getConstructSignatures(part).length === 0 &&
-          recordProvenanceOk(part, checker);
+          recordProvenanceOk(part, ctx);
       },
     );
   }
@@ -2856,7 +2989,10 @@ function recordProvenanceOk(t: ts.Type, checker: ts.TypeChecker): boolean {
   const tSym = t.getSymbol();
   const decls = tSym ? checker.declarationsOf(tSym) : undefined;
   if (!decls || decls.length === 0) return false;
-  return !decls.some((d) => d.getSourceFile().isDeclarationFile);
+  return !decls.some((d) => {
+    const sf = d.getSourceFile();
+    return sf.isDeclarationFile && !ctx.isExternalTypeFile(sf);
+  });
 }
 
 /** A GENERIC-callable member type (`m<T>(x: T): T` / `f: <T>(x: T) => T` in
@@ -3056,7 +3192,7 @@ function mapRecordTypeInner(widened: ts.Type, ctx: TypeMapperCtx): IrType | Reco
     !widened.isIntersectionType() &&
     indexValue === undefined &&
     checker.getPropertiesOfType(widened).length === 0;
-  if (!recordProvenanceOk(widened, checker) && !pureIndexShape && !anonymousEmpty) return null;
+  if (!recordProvenanceOk(widened, ctx) && !pureIndexShape && !anonymousEmpty) return null;
   // Checker-computed shapes (no user declaration) need two extra fences in
   // the member walk below; see the comments there.
   const computed = widened.isIntersectionType() || isMappedShape(widened);
@@ -3153,7 +3289,13 @@ function mapRecordTypeInner(widened: ts.Type, ctx: TypeMapperCtx): IrType | Reco
       // lib interface (`Readonly<Date>`) is still the lib's type world, not
       // a data shape. Synthesized members (a literal-key Record's) have no
       // declarations and pass.
-      if (computed && checker.declarationsOf(p).some((d) => d.getSourceFile().isDeclarationFile)) {
+      if (
+        computed &&
+        checker.declarationsOf(p).some((d) => {
+          const sf = d.getSourceFile();
+          return sf.isDeclarationFile && !ctx.isExternalTypeFile(sf);
+        })
+      ) {
         return null;
       }
       const fieldTs = checker.getTypeOfSymbol(p);
@@ -3269,8 +3411,6 @@ function armHasUnionHome(arm: IrType, siblingCount: number): boolean {
   switch (arm.kind) {
     case "void":
     case "union":
-    case "map":
-    case "set":
     case "regex":
     case "generator":
     case "dyn":
@@ -3278,6 +3418,12 @@ function armHasUnionHome(arm: IrType, siblingCount: number): boolean {
     // Promise arms map only beside unit siblings (the promise-or-absent
     // shape); a data sibling has no narrowing test against them.
     case "promise":
+    // Map/Set arms take the same deal as promise, and for the same reason:
+    // `Map<K, V> | undefined` is the container-or-absent shape — it is
+    // `m.get(k)`'s own result type, so the moment nested containers are
+    // legal Map VALUES, reading one back produces exactly this union.
+    case "map":
+    case "set":
       return siblingCount === 0;
     default:
       return true;
@@ -3319,7 +3465,7 @@ export function describeComponentBlocker(widened: ts.Type, ctx: TypeMapperCtx): 
         return `the ${container} shape is supported, but keys are limited to numbers and strings — '${text(arg)}' is outside that domain`;
       }
       if ((container === "Map" || container === "ReadonlyMap") && i === 1 && !isSupportedMapValue(mapped)) {
-        return `the ${container} shape is supported, but '${text(arg)}' values have no Map slot yet (functions, promises, and nested Maps stay out)`;
+        return `the ${container} shape is supported, but '${text(arg)}' values have no Map slot yet (functions and promises stay out)`;
       }
       if ((container === "Set" || container === "ReadonlySet") && !isSupportedSetElem(mapped)) {
         return `the ${container} shape is supported, but elements are limited to numbers and strings — '${text(arg)}' is outside that domain`;
@@ -3453,7 +3599,13 @@ export function describeRecordMemberBlocker(widened: ts.Type, ctx: TypeMapperCtx
     // Computed shapes over LIBRARY members (`Readonly<Date>`): the record
     // fence there is per-member PROVENANCE (mapRecordTypeInner's rule), not
     // any one member's type — that story stays with the residual fence.
-    if (computed && checker.declarationsOf(p).some((d) => d.getSourceFile().isDeclarationFile)) {
+    if (
+      computed &&
+      checker.declarationsOf(p).some((d) => {
+        const sf = d.getSourceFile();
+        return sf.isDeclarationFile && !ctx.isExternalTypeFile(sf);
+      })
+    ) {
       return null;
     }
     const fieldTs = checker.getTypeOfSymbol(p);
