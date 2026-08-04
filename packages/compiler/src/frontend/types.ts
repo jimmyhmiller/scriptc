@@ -2390,6 +2390,31 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     try {
       const byKey = new Map<string, IrType>();
       for (const part of widened.getTypes()) {
+        // A `never` PART is UNINHABITED, so it contributes no arm: `T |
+        // never` IS `T`, and no value can ever carry that tag. tsc normally
+        // absorbs never into its unions, but a DISTRIBUTED conditional
+        // keeps it — `Extract<Big, { kind: "func" }>` intersects every arm
+        // with the filter and the non-matching ones come back never. Mapped
+        // as an arm it lands on the never->f64 slot and the whole union
+        // fails with "its arm 'never' does not compile", which rejects the
+        // enclosing declaration. Standalone never keeps the f64 slot
+        // (nothing observes an uninhabited value).
+        //
+        // ...and so is an EMPTY INTERSECTION, which is the same thing wearing
+        // a different flag. `T & { kind: "a" }` distributes over T's arms and
+        // the non-matching ones intersect to nothing; tsc keeps the
+        // Intersection flag (never is NOT set) while displaying the arm as
+        // "never" and exposing zero properties. Unfiltered, such an arm
+        // reaches mapType, fails, and takes the whole union — and any
+        // declaration mentioning it — down with it.
+        if (
+          (part.flags & ts.TypeFlags.Never) !== 0 ||
+          (part.isIntersectionType() &&
+            checker.getPropertiesOfType(part).length === 0 &&
+            checker.typeToString(part) === "never")
+        ) {
+          continue;
+        }
         // A `void` PART is inhabited only by undefined (`Promise<void> |
         // void` return types, `string | void`): it becomes the undefinedT
         // unit arm, exactly like an undefined part — the value either
