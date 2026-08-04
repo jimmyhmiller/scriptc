@@ -8739,6 +8739,10 @@ class LlEmitter {
       }
       case "charAt":
         return call("scr_str_char_at", "ptr (ptr, double)", `ptr ${r.name}, double ${args[0]!.name}`, "ptr", true);
+      case "replaceStr":
+        return call("scr_str_replace", "ptr (ptr, ptr, ptr)", `ptr ${r.name}, ptr ${args[0]!.name}, ptr ${args[1]!.name}`, "ptr", true);
+      case "replaceAllStr":
+        return call("scr_str_replace_all", "ptr (ptr, ptr, ptr)", `ptr ${r.name}, ptr ${args[0]!.name}, ptr ${args[1]!.name}`, "ptr", true);
       case "indexOf":
         return call(
           "scr_str_index_of",

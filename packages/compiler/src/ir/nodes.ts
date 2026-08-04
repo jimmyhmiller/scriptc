@@ -1389,6 +1389,12 @@ export type IrStrIntrinsicMethod =
   // index (astral chars come back whole where charAt truncates) — for-of
   // over strings desugars onto it, advancing by the result's length.
   | "cpAt"
+  /** replace(pattern, replacement) / replaceAll with a STRING pattern —
+   * the regex-pattern forms lower as regexIntrinsic. The replacement
+   * honors GetSubstitution's $$ / $& / $` / $' escapes; $1..$99 stay
+   * literal because a string pattern captures nothing. Result +1. */
+  | "replaceStr"
+  | "replaceAllStr"
   /** codePointAt(i): the code point at a UTF-16 index, typed as the
    * interned `number | undefined` union — JS answers undefined past the
    * end, which NaN could not spell without diverging from Node. */

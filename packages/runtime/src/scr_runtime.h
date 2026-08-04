@@ -578,6 +578,13 @@ ScrStr *scr_str_trim_end(ScrStr *s);
  * empty pieces kept. Borrows both; returns a +1 string[] (SCR_ELEM_STR). */
 struct ScrArr;
 struct ScrArr *scr_str_split(ScrStr *s, ScrStr *sep);
+/* replace(searchString, replaceValue) / replaceAll with STRING arguments:
+ * the first / every byte-level occurrence rewritten, the replacement's
+ * $$ / $& / $` / $' escapes resolved ($1..$99 stay literal — a string
+ * pattern captures nothing). Borrow all three; return +1. */
+ScrStr *scr_str_replace(ScrStr *s, ScrStr *pat, ScrStr *rep);
+ScrStr *scr_str_replace_all(ScrStr *s, ScrStr *pat, ScrStr *rep);
+
 /* split(sep, limit): the spec's ToUint32 limit truncates the piece list
  * (22.1.3.23 step 6); the pieces are exactly scr_str_split's. */
 struct ScrArr *scr_str_split_n(ScrStr *s, ScrStr *sep, double limit);

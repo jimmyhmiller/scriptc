@@ -160,16 +160,22 @@ console.log(/${"(a)".repeat(300)}/.test("a"));
     // re-based the static class by one more; the ambient-receiver stack,
     // the %j dyn stringify walk, and the runtime-encoding readFileSync
     // form (all in always-linked TUs) tipped the regex class one more
-    // page.
+    // page. String.prototype.replace/replaceAll with STRING patterns (the
+    // GetSubstitution walk in scr_string.c, always linked) added ~144 bytes
+    // of always-linked runtime — measured identically on the plain binary —
+    // which tipped the regex class one more 16KB Mach-O page: 503,000 ->
+    // 519,656 while plain moved 374,280 -> 374,424. The cost is a page
+    // boundary, not the code.
     // The canonical Ubuntu 24.04/clang Sandbox measures 387,600 bytes for
     // the plain binary and 540,232 with regex linked. The Linux bounds leave
-    // roughly one ELF page of growth. Mach-O keeps its independently
+    // roughly one ELF page of growth (4KB there, so the same ~144 bytes
+    // stays inside the existing cushion). Mach-O keeps its independently
     // calibrated bounds; neither cushion can hide an engine-sized jump.
     expect(statSync(plainBuild.binaryPath).size).toBeLessThan(
       process.platform === "linux" ? 392_000 : 378_000,
     );
     expect(statSync(regexBuild.binaryPath).size).toBeLessThan(
-      process.platform === "linux" ? 545_000 : 512_000,
+      process.platform === "linux" ? 545_000 : 529_000,
     );
   });
 });

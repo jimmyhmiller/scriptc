@@ -44,6 +44,8 @@ export const STR_INTRINSIC_SIGS: Record<
   trimStart: { argTypes: [], minArgs: 0, result: STRING },
   trimEnd: { argTypes: [], minArgs: 0, result: STRING },
   split: { argTypes: [STRING, F64], minArgs: 1, result: arrayOf(STRING) },
+  replaceStr: { argTypes: [STRING, STRING], minArgs: 2, result: STRING },
+  replaceAllStr: { argTypes: [STRING, STRING], minArgs: 2, result: STRING },
   padStart: { argTypes: [F64, STRING], minArgs: 2, result: STRING },
   padEnd: { argTypes: [F64, STRING], minArgs: 2, result: STRING },
   toLowerCase: { argTypes: [], minArgs: 0, result: STRING },

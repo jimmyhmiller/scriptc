@@ -349,6 +349,11 @@ export const STR_METHODS: Record<
   // past the end, which NaN could not spell without diverging).
   codePointAt: { method: "codePointAt", result: F64, minArgs: 1, maxArgs: 1 },
   charAt: { method: "charAt", result: STRING, minArgs: 1, maxArgs: 1 },
+  // The STRING-pattern replace/replaceAll (regex patterns lowered earlier
+  // as regexIntrinsic). replace rewrites the FIRST occurrence, replaceAll
+  // every one; the replacement honors GetSubstitution's escapes.
+  replace: { method: "replaceStr", result: STRING, minArgs: 2, maxArgs: 2 },
+  replaceAll: { method: "replaceAllStr", result: STRING, minArgs: 2, maxArgs: 2 },
   indexOf: { method: "indexOf", result: F64, minArgs: 1, maxArgs: 2 },
   // includes with a position argument is indexOf's clamp exactly (the
   // spec routes both through StringIndexOf) — the emitter composes
