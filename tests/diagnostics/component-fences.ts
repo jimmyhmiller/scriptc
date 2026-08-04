@@ -17,11 +17,12 @@ console.log(flags);
 const rows: Map<string, number>[] = [];
 console.log(rows);
 
-// A Map arm has no home in a compiled union.
-function report(maybe: Map<string, number> | undefined): number {
-  return maybe === undefined ? 0 : maybe.size;
+// A Map arm beside a DATA sibling has no narrowing test (`Map | undefined`
+// compiles — the unit tag decides present-vs-absent — but this does not).
+function report(maybe: Map<string, number> | number): number {
+  return typeof maybe === "number" ? maybe : maybe.size;
 }
-console.log(report(undefined));
+console.log(report(0));
 
 // A rest parameter has no compiled calling convention.
 const sum = (...xs: number[]): number => xs.length;

@@ -9728,11 +9728,14 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       if (!pushAnswer(shape.indexValue)) return null;
     }
     if (joinArms.length === 0) return null;
-    // The join must be a BUILDABLE union: arm kinds the union invariants
-    // admit (no map/dyn/jsval/generator arms; func arms only beside
-    // func/unit siblings — unionFuncSetArmsOk, the validator's rule). A
-    // join mixing, say, a func answer with data answers has no union to
-    // surface as; the caller owns the fence message.
+    // The join must be a BUILDABLE union: no dyn/jsval/generator arms, and
+    // func/set arms only beside func/unit siblings — unionFuncSetArmsOk,
+    // the validator's rule. A join mixing, say, a func answer with data
+    // answers has no union to surface as; the caller owns the fence
+    // message. MAP arms are denied OUTRIGHT here, which is STRICTER than
+    // the validator: `Map<K, V> | undefined` is a legal union beside a unit
+    // sibling (unionFuncSetArmsOk admits it), but no keyed read produces a
+    // map join today, so the denial stands and the caller reports it.
     if (
       joinArms.length > 1 &&
       (!unionFuncSetArmsOk(joinArms) ||

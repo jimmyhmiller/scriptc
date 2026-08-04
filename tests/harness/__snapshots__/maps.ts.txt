@@ -14,7 +14,7 @@ maps.ts:8:16 - error SC1090: Map keys of type 'boolean' (Map keys must be string
     |                ^~~~~~~~~~~~~~~~~~~~~~~~~~
   9 | 
 
-maps.ts:11:7 - error SC2009: values of type 'Map<string, () => void>' cannot be compiled: the Map shape is supported, but '() => void' values have no Map slot yet (functions, promises, and nested Maps stay out)
+maps.ts:11:7 - error SC2009: values of type 'Map<string, () => void>' cannot be compiled: the Map shape is supported, but '() => void' values have no Map slot yet (functions and the dynamic kinds stay out)
 
   10 | // Values exclude functions (no closure story in the uniform value slot yet).
   11 | const handlers = new Map<string, () => void>();
@@ -23,84 +23,68 @@ maps.ts:11:7 - error SC2009: values of type 'Map<string, () => void>' cannot be 
 
   hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-maps.ts:11:18 - error SC1090: Map values of type '() => void' (Map values must be number, string, boolean, records, class instances, arrays, promises, or unions of those — not functions, Maps, 'unknown', or 'any') is not supported yet
+maps.ts:11:18 - error SC1090: Map values of type '() => void' (Map values must be number, string, boolean, records, class instances, arrays, maps, sets, promises, or unions of those — not functions, 'unknown', or 'any') is not supported yet
 
   10 | // Values exclude functions (no closure story in the uniform value slot yet).
   11 | const handlers = new Map<string, () => void>();
      |                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   12 | 
 
-maps.ts:14:7 - error SC2009: values of type 'Map<string, Map<string, number>>' cannot be compiled: the Map shape is supported, but 'Map<string, number>' values have no Map slot yet (functions, promises, and nested Maps stay out)
+maps.ts:18:17 - error SC2009: values of type 'Map<boolean, number>' cannot be compiled: the Map shape is supported, but keys are limited to numbers and strings — 'boolean' is outside that domain
 
-  13 | // ... and nested Maps (no maps of maps this round).
-  14 | const nested = new Map<string, Map<string, number>>();
-     |       ^~~~~~
-  15 | 
-
-  hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
-
-maps.ts:14:16 - error SC1090: Map values of type 'Map<string, number>' (Map values must be number, string, boolean, records, class instances, arrays, promises, or unions of those — not functions, Maps, 'unknown', or 'any') is not supported yet
-
-  13 | // ... and nested Maps (no maps of maps this round).
-  14 | const nested = new Map<string, Map<string, number>>();
-     |                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  15 | 
-
-maps.ts:17:17 - error SC2009: values of type 'Map<boolean, number>' cannot be compiled: the Map shape is supported, but keys are limited to numbers and strings — 'boolean' is outside that domain
-
-  16 | // Map-typed slots elsewhere report the ordinary unsupported-type diagnostic.
-  17 | function useBad(m: Map<boolean, number>): number {
+  17 | // Map-typed slots elsewhere report the ordinary unsupported-type diagnostic.
+  18 | function useBad(m: Map<boolean, number>): number {
      |                 ^
-  18 |   return m.size;
+  19 |   return m.size;
 
   hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-maps.ts:22:10 - error SC2009: values of type 'Map<string, number> | undefined' cannot be compiled: the union shape is supported, but 'Map<string, number>' arms have no home in a compiled union yet (no runtime narrowing test exists against sibling arms)
+maps.ts:25:10 - error SC2009: values of type 'string | Map<string, number>' cannot be compiled: the union shape is supported, but 'Map<string, number>' arms have no home in a compiled union yet (no runtime narrowing test exists against sibling arms)
 
-  21 | // Maps as union arms have no narrowing test — rejected like function arms.
-  22 | function maybeMap(cond: boolean): Map<string, number> | undefined {
+  24 | // narrowing test to give and the fence stands.
+  25 | function maybeMap(cond: boolean): Map<string, number> | string {
      |          ^~~~~~~~
-  23 |   return undefined;
+  26 |   return cond ? new Map<string, number>() : "none";
 
   hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-maps.ts:27:7 - error SC2009: values of type 'Map<string, number>[]' cannot be compiled: the array shape is supported, but 'Map<string, number>' elements have no array representation yet
+maps.ts:30:7 - error SC2009: values of type 'Map<string, number>[]' cannot be compiled: the array shape is supported, but 'Map<string, number>' elements have no array representation yet
 
-  26 | // Maps as array elements: ScrArr has no map element kind.
-  27 | const rows: Map<string, number>[] = [];
+  29 | // Maps as array elements: ScrArr has no map element kind.
+  30 | const rows: Map<string, number>[] = [];
      |       ^~~~
-  28 | 
+  31 | 
 
   hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-maps.ts:32:28 - error SC1090: JSON.stringify of 'Map<string, number>' values (only number, string, boolean, records, arrays, unions of those, and 'unknown' stringify) are not supported yet
+maps.ts:35:28 - error SC1090: JSON.stringify of 'Map<string, number>' values (only number, string, boolean, records, arrays, unions of those, and 'unknown' stringify) are not supported yet
 
-  31 | const m = new Map<string, number>();
-  32 | console.log(JSON.stringify(m));
+  34 | const m = new Map<string, number>();
+  35 | console.log(JSON.stringify(m));
      |                            ^
-  33 | 
-
-maps.ts:35:16 - error SC1090: Map methods as values (call 'get' directly) are not supported yet
-
-  34 | // Map methods have no bound-value form — call them directly.
-  35 | const getter = m.get;
-     |                ^~~~~
   36 | 
 
-maps.ts:39:1 - error SC2004: uses of 'useBad' inherit the blocker on its declaration
+maps.ts:38:16 - error SC1090: Map methods as values (call 'get' directly) are not supported yet
 
-  38 | // them relevant; these references are what makes them count.
-  39 | useBad(new Map<boolean, number>());
+  37 | // Map methods have no bound-value form — call them directly.
+  38 | const getter = m.get;
+     |                ^~~~~
+  39 | 
+
+maps.ts:42:1 - error SC2004: uses of 'useBad' inherit the blocker on its declaration
+
+  41 | // them relevant; these references are what makes them count.
+  42 | useBad(new Map<boolean, number>());
      | ^~~~~~
-  40 | maybeMap(true);
+  43 | maybeMap(true);
 
   hint: the declaration of 'useBad' did not compile — fix the diagnostic reported there and these sites clear with it
 
-maps.ts:40:1 - error SC2004: uses of 'maybeMap' inherit the blocker on its declaration
+maps.ts:43:1 - error SC2004: uses of 'maybeMap' inherit the blocker on its declaration
 
-  39 | useBad(new Map<boolean, number>());
-  40 | maybeMap(true);
+  42 | useBad(new Map<boolean, number>());
+  43 | maybeMap(true);
      | ^~~~~~~~
-  41 | 
+  44 | 
 
   hint: the declaration of 'maybeMap' did not compile — fix the diagnostic reported there and these sites clear with it

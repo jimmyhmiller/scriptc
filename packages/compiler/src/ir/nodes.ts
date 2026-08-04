@@ -396,7 +396,13 @@ export function isSupportedSetElem(t: IrType): boolean {
 }
 
 /** The Map VALUE fence: scalars plus every refcounted kind EXCEPT
- * func/promise/dyn/jsval (and map itself — no maps of maps).
+ * func/dyn/jsval. (A promise IS admitted — see its case below: the SNI
+ * in-flight dedupe map is the motivating shape, and the race machinery
+ * already gives it trace/cycle support.) A NESTED map/set value is an ordinary refcounted
+ * pointer in the ref slot (vAdapters answers scr_map_retain_v/release_v for
+ * both) and traceAdapterC's map rule already recurses into the value type,
+ * so a nested container that can cycle allocates with the collector header
+ * and its trace visits the inner container's live values.
  * Record/object/union values can point back at the map holding them, which
  * is exactly why ref-valued maps are cycle-capable (see the backend's
  * cycle analysis and docs/memory.md). Shared frontend/validator. */
@@ -409,6 +415,8 @@ export function isSupportedMapValue(t: IrType): boolean {
     case "object":
     case "union":
     case "array":
+    case "map":
+    case "set":
       return true;
     // A spawned child handle (Map<string, ChildProcess> — the mdns
     // publisher registry): an ordinary refcounted pointer value (the
@@ -462,13 +470,9 @@ export function isSupportedMapValue(t: IrType): boolean {
  * Nested index-signature RECORDS ride the record kind like any other.
  * Shared frontend (mapType) / validator. */
 export function isSupportedIndexValue(t: IrType): boolean {
-  return (
-    t.kind === "dyn" ||
-    t.kind === "func" ||
-    t.kind === "map" ||
-    t.kind === "set" ||
-    isSupportedMapValue(t)
-  );
+  // map/set need no case of their own: isSupportedMapValue admits both now
+  // that nested containers are legal Map values.
+  return t.kind === "dyn" || t.kind === "func" || isSupportedMapValue(t);
 }
 
 export function funcOf(params: IrType[], ret: IrType): IrType {
@@ -482,11 +486,12 @@ export function funcOf(params: IrType[], ret: IrType): IrType {
  * compare by pointer identity per tag (unionEq), so `x === String` is the
  * narrowing (the primitive-constructor tables' `StringConstructor |
  * NumberConstructor` field, and LinkOptions' `false | ((s: string) =>
- * string)`). A SET arm keeps the unit-only rule (no narrowing test
- * against data arms). */
+ * string)`). A MAP or SET arm keeps the unit-only rule (no narrowing test
+ * against data arms) — which is exactly the container-or-absent shape
+ * `m.get(k)` answers, now that nested containers are legal Map values. */
 export function unionFuncSetArmsOk(arms: IrType[]): boolean {
   return arms.every(
-    (a, i) => a.kind !== "set" || arms.every((b, j) => j === i || isUnitType(b)),
+    (a, i) => (a.kind !== "set" && a.kind !== "map") || arms.every((b, j) => j === i || isUnitType(b)),
   );
 }
 

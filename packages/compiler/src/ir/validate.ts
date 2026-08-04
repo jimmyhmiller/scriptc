@@ -1349,19 +1349,21 @@ export function validateModule(mod: IrModule): IrValidationError[] {
     }
     u.arms.forEach((arm, i) => {
       // The unit kinds (undefinedT/nullT) are valid arms — union membership
-      // is the ONLY place they may appear; void/union/map/dyn/jsval
-      // stay out (maps have no discriminant to narrow on). Func/set arm
+      // is the ONLY place they may appear; void/union/dyn/jsval/generator
+      // stay out outright. Func/map/set arm
       // sibling rules live in unionFuncSetArmsOk (shared with the frontend's
       // union builders): a func arm allows unit and FUNC siblings (the
       // nullable-callback shape, and the primitive-constructor tables where
-      // closure pointer identity per tag is the narrowing); a set arm is
+      // closure pointer identity per tag is the narrowing); a map/set arm is
       // valid exactly when every other arm is a unit (the defaulted-Set-
-      // param ABI); func/set-beside-data stays out.
-      if (arm.kind === "void" || arm.kind === "union" || arm.kind === "map" || arm.kind === "dyn" || arm.kind === "jsval" || arm.kind === "generator") {
+      // param ABI, and the container-or-absent shape `m.get(k)` answers once
+      // nested containers are legal Map values); func/map/set-beside-data
+      // stays out.
+      if (arm.kind === "void" || arm.kind === "union" || arm.kind === "dyn" || arm.kind === "jsval" || arm.kind === "generator") {
         errors.push({ message: `union ${u.id}: arm ${i} is ${arm.kind}`, loc: noLoc });
       }
       if (
-        (arm.kind === "func" || arm.kind === "set") &&
+        (arm.kind === "func" || arm.kind === "set" || arm.kind === "map") &&
         !unionFuncSetArmsOk(u.arms)
       ) {
         errors.push({ message: `union ${u.id}: ${arm.kind} arm ${i} beside non-unit arms`, loc: noLoc });
