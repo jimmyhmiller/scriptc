@@ -48,52 +48,52 @@ sets.ts:19:17 - error SC2009: values of type 'Set<boolean>' cannot be compiled: 
 
   hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-sets.ts:24:10 - error SC2009: values of type 'Set<string> | undefined' cannot be compiled: the union shape is supported, but 'Set<string>' arms have no home in a compiled union yet (no runtime narrowing test exists against sibling arms)
+sets.ts:25:10 - error SC2009: values of type 'string | Set<string>' cannot be compiled: the union shape is supported, but 'Set<string>' arms have no home in a compiled union yet (no runtime narrowing test exists against sibling arms)
 
-  23 | // Sets as union arms have no narrowing test — rejected like Map arms.
-  24 | function maybeSet(cond: boolean): Set<string> | undefined {
+  24 | // decides present-vs-absent), beside a DATA sibling the fence stands.
+  25 | function maybeSet(cond: boolean): Set<string> | string {
      |          ^~~~~~~~
-  25 |   return undefined;
+  26 |   return cond ? new Set<string>() : "none";
 
   hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-sets.ts:29:7 - error SC2009: values of type 'Set<string>[]' cannot be compiled: the array shape is supported, but 'Set<string>' elements have no array representation yet
+sets.ts:30:7 - error SC2009: values of type 'Set<string>[]' cannot be compiled: the array shape is supported, but 'Set<string>' elements have no array representation yet
 
-  28 | // Sets as array elements: ScrArr has no set element kind.
-  29 | const rows: Set<string>[] = [];
+  29 | // Sets as array elements: ScrArr has no set element kind.
+  30 | const rows: Set<string>[] = [];
      |       ^~~~
-  30 | 
+  31 | 
 
   hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-sets.ts:34:28 - error SC1090: JSON.stringify of 'Set<string>' values (only number, string, boolean, records, arrays, unions of those, and 'unknown' stringify) are not supported yet
+sets.ts:35:28 - error SC1090: JSON.stringify of 'Set<string>' values (only number, string, boolean, records, arrays, unions of those, and 'unknown' stringify) are not supported yet
 
-  33 | const s = new Set<string>();
-  34 | console.log(JSON.stringify(s));
+  34 | const s = new Set<string>();
+  35 | console.log(JSON.stringify(s));
      |                            ^
-  35 | 
+  36 | 
 
-sets.ts:37:15 - error SC1090: Set methods as values (call 'add' directly) are not supported yet
+sets.ts:38:15 - error SC1090: Set methods as values (call 'add' directly) are not supported yet
 
-  36 | // Set methods have no bound-value form — call them directly.
-  37 | const adder = s.add;
+  37 | // Set methods have no bound-value form — call them directly.
+  38 | const adder = s.add;
      |               ^~~~~
-  38 | 
+  39 | 
 
-sets.ts:41:1 - error SC2004: uses of 'useBad' inherit the blocker on its declaration
+sets.ts:42:1 - error SC2004: uses of 'useBad' inherit the blocker on its declaration
 
-  40 | // them relevant; these references are what makes them count.
-  41 | useBad(new Set<boolean>());
+  41 | // them relevant; these references are what makes them count.
+  42 | useBad(new Set<boolean>());
      | ^~~~~~
-  42 | maybeSet(true);
+  43 | maybeSet(true);
 
   hint: the declaration of 'useBad' did not compile — fix the diagnostic reported there and these sites clear with it
 
-sets.ts:42:1 - error SC2004: uses of 'maybeSet' inherit the blocker on its declaration
+sets.ts:43:1 - error SC2004: uses of 'maybeSet' inherit the blocker on its declaration
 
-  41 | useBad(new Set<boolean>());
-  42 | maybeSet(true);
+  42 | useBad(new Set<boolean>());
+  43 | maybeSet(true);
      | ^~~~~~~~
-  43 | 
+  44 | 
 
   hint: the declaration of 'maybeSet' did not compile — fix the diagnostic reported there and these sites clear with it

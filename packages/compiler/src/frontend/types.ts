@@ -2438,13 +2438,20 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         arms.some(
           (a) =>
             a.kind === "void" || a.kind === "union" ||
-            // Map/Set arms stay out (like func against data arms: no
-            // narrowing test — no discriminant fields on them). REGEX
-            // arms map: `x instanceof RegExp` is their narrowing test
-            // (the skip-utility `string | RegExp` shape), and the arm
+            // REGEX arms map: `x instanceof RegExp` is their narrowing
+            // test (the skip-utility `string | RegExp` shape), and the arm
             // rides the ref machinery like array regex elements.
-            a.kind === "map" || a.kind === "set" || a.kind === "dyn" ||
-            // Generator arms follow the map/set rule: no narrowing test.
+            a.kind === "dyn" ||
+            // Map/Set arms take the PROMISE deal: no narrowing test exists
+            // against a data sibling, but the container-or-absent shape
+            // (`Map<K, V> | undefined`) needs none — the unit tag alone
+            // decides present-vs-absent. This is the type `m.get(k)`
+            // ANSWERS once a nested container is a legal Map value, so
+            // admitting it beside UNIT siblings is what makes reading a
+            // nested container back work at all.
+            ((a.kind === "map" || a.kind === "set") &&
+              !arms.every((b) => b === a || isUnitType(b))) ||
+            // Generator arms keep the blanket fence: no narrowing test.
             a.kind === "generator" ||
             // Func arms map beside ANY sibling: `typeof x === "function"`
             // is the narrowing against data arms (typeofAnswer knows every
@@ -3350,8 +3357,6 @@ function armHasUnionHome(arm: IrType, siblingCount: number): boolean {
   switch (arm.kind) {
     case "void":
     case "union":
-    case "map":
-    case "set":
     case "regex":
     case "generator":
     case "dyn":
@@ -3359,6 +3364,12 @@ function armHasUnionHome(arm: IrType, siblingCount: number): boolean {
     // Promise arms map only beside unit siblings (the promise-or-absent
     // shape); a data sibling has no narrowing test against them.
     case "promise":
+    // Map/Set arms take the same deal as promise, and for the same reason:
+    // `Map<K, V> | undefined` is the container-or-absent shape — it is
+    // `m.get(k)`'s own result type, so the moment nested containers are
+    // legal Map VALUES, reading one back produces exactly this union.
+    case "map":
+    case "set":
       return siblingCount === 0;
     default:
       return true;
@@ -3400,7 +3411,7 @@ export function describeComponentBlocker(widened: ts.Type, ctx: TypeMapperCtx): 
         return `the ${container} shape is supported, but keys are limited to numbers and strings — '${text(arg)}' is outside that domain`;
       }
       if ((container === "Map" || container === "ReadonlyMap") && i === 1 && !isSupportedMapValue(mapped)) {
-        return `the ${container} shape is supported, but '${text(arg)}' values have no Map slot yet (functions, promises, and nested Maps stay out)`;
+        return `the ${container} shape is supported, but '${text(arg)}' values have no Map slot yet (functions and promises stay out)`;
       }
       if ((container === "Set" || container === "ReadonlySet") && !isSupportedSetElem(mapped)) {
         return `the ${container} shape is supported, but elements are limited to numbers and strings — '${text(arg)}' is outside that domain`;

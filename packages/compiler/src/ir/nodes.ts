@@ -396,7 +396,11 @@ export function isSupportedSetElem(t: IrType): boolean {
 }
 
 /** The Map VALUE fence: scalars plus every refcounted kind EXCEPT
- * func/promise/dyn/jsval (and map itself — no maps of maps).
+ * func/promise/dyn/jsval. A NESTED map/set value is an ordinary refcounted
+ * pointer in the ref slot (vAdapters answers scr_map_retain_v/release_v for
+ * both) and traceAdapterC's map rule already recurses into the value type,
+ * so a nested container that can cycle allocates with the collector header
+ * and its trace visits the inner container's live values.
  * Record/object/union values can point back at the map holding them, which
  * is exactly why ref-valued maps are cycle-capable (see the backend's
  * cycle analysis and docs/memory.md). Shared frontend/validator. */
@@ -409,6 +413,8 @@ export function isSupportedMapValue(t: IrType): boolean {
     case "object":
     case "union":
     case "array":
+    case "map":
+    case "set":
       return true;
     // A spawned child handle (Map<string, ChildProcess> — the mdns
     // publisher registry): an ordinary refcounted pointer value (the
@@ -486,7 +492,7 @@ export function funcOf(params: IrType[], ret: IrType): IrType {
  * against data arms). */
 export function unionFuncSetArmsOk(arms: IrType[]): boolean {
   return arms.every(
-    (a, i) => a.kind !== "set" || arms.every((b, j) => j === i || isUnitType(b)),
+    (a, i) => (a.kind !== "set" && a.kind !== "map") || arms.every((b, j) => j === i || isUnitType(b)),
   );
 }
 
