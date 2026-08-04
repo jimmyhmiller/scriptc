@@ -2,7 +2,8 @@
 // The Response surface beyond the probe members: r.headers is the engine's
 // real Headers (get/has/getSetCookie/forEach — lowercase names,
 // combine-on-append, sorted iteration), arrayBuffer() resolves to an
-// engine ArrayBuffer of the body bytes (its byteLength reads directly),
+// engine ArrayBuffer of the body bytes which exits into the SAME static
+// u8 bytes value an ArrayBuffer maps to (byteLength reads the copy),
 // bytes() exits into a static Uint8Array copy at the typed boundary, and
 // url/redirected/bodyUsed answer the fetch-spec values. Island results
 // exit through TYPED bindings (the user-fetch pattern). Byte-exact vs Node.

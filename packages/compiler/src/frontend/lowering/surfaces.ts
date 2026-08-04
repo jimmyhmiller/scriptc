@@ -1203,7 +1203,7 @@ export const BUILTIN_MODULE_FENCE_HINTS: Record<string, Record<string, string | 
   },
   "stream/consumers": {
     arrayBuffer:
-      "no free-standing ArrayBuffer value exists here (typed arrays own their storage) — " +
+      "the ArrayBuffer-returning collector has no lowering here — " +
       "buffer(stream) collects the same bytes as a Buffer",
     blob:
       "Blob values have no representation in a compiled binary — " +

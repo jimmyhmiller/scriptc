@@ -9645,19 +9645,30 @@ ScrStr *scr_jsval_exit_str(ScrJsval *v) {
   return isl_js_to_str(v->v);
 }
 
-/* Validated Uint8Array exit: the engine value must be a Uint8Array
- * (engine Buffers are Uint8Array subclasses and pass — matching the
- * static world, where Buffer IS bytes<u8>); the payload COPIES out as a
- * fresh u8 bytes value, the boundary's aliasing stance. NULL = the
- * boundary TypeError was thrown (lying declaration). */
+/* Validated bytes<u8> exit: the engine value must be one of the
+ * spellings the STATIC world calls bytes<u8>, since that is the only
+ * distinction the declared type can carry across — a Uint8Array (engine
+ * Buffers are Uint8Array subclasses and pass, matching Buffer IS
+ * bytes<u8>) or an ArrayBuffer (storage is all an ArrayBuffer is, and
+ * the frontend maps it to the SAME u8 bytes value its views are, so an
+ * engine ArrayBuffer — what Response.arrayBuffer() resolves to — exits
+ * here too; a SharedArrayBuffer has no mapping and stays out). Element-
+ * reinterpreting views (Uint16Array, Float64Array, ...) are a different
+ * bytes kind and keep the refusal. The payload COPIES out as a fresh u8
+ * bytes value, the boundary's aliasing stance. NULL = the boundary
+ * TypeError was thrown (lying declaration). */
 ScrBytes *scr_jsval_exit_bytes(ScrJsval *v) {
   isl_entry();
-  if (JS_GetTypedArrayType(v->v) != JS_TYPED_ARRAY_UINT8) {
-    isl_exit_fail("a Uint8Array", v);
+  size_t n = 0;
+  uint8_t *data = NULL;
+  if (JS_GetTypedArrayType(v->v) == JS_TYPED_ARRAY_UINT8) {
+    data = JS_GetUint8Array(isl_ctx, &n, v->v);
+  } else if (JS_IsArrayBuffer(v->v)) {
+    data = JS_GetArrayBuffer(isl_ctx, &n, v->v);
+  } else {
+    isl_exit_fail("a Uint8Array or ArrayBuffer", v);
     return NULL;
   }
-  size_t n = 0;
-  uint8_t *data = JS_GetUint8Array(isl_ctx, &n, v->v);
   if (!data) {
     if (JS_HasException(isl_ctx)) { /* detached buffer and friends */
       isl_bridge_exception();

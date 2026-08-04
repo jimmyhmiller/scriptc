@@ -990,7 +990,7 @@ export function lowerStaticResponseCall(L: Lowerer, call: ts.CallExpression): Ir
     L.noLowering(
       "Response.arrayBuffer() in a static build",
       call,
-      "use Response.bytes() for the native Uint8Array body; free-standing ArrayBuffer values have no static representation",
+      "use Response.bytes() for the native Uint8Array body; the ArrayBuffer-returning form has no static lowering",
       sym,
     );
   }

@@ -682,9 +682,9 @@ interface Response {
   json(): Promise<unknown>;
   text(): Promise<string>;
   /* The whole body as bytes: bytes() answers a Uint8Array in both tiers.
-   * arrayBuffer() remains dynamic-only because static programs have no
-   * free-standing ArrayBuffer representation; the compiler diagnoses its
-   * direct use and points at bytes(). */
+   * arrayBuffer() remains dynamic-only: an ArrayBuffer VALUE has a static
+   * representation (the same u8 bytes its views are), but this collector
+   * has no static lowering; the compiler points at bytes(). */
   arrayBuffer(): Promise<ArrayBuffer>;
   bytes(): Promise<Uint8Array>;
 }

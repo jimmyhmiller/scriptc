@@ -5546,7 +5546,9 @@ export function canExitIslandToType(
 ): boolean {
   if (canCrossIslandBoundary(t, getRecord, getUnion)) return true;
   // Uint8Array exits with a validated kind check + copy (engine Buffers
-  // pass — they ARE Uint8Arrays); other element widths stay out.
+  // pass — they ARE Uint8Arrays; engine ArrayBuffers pass too — an
+  // ArrayBuffer maps to this same bytes<u8> value, so Response
+  // .arrayBuffer() lands in a bytes slot); other element widths stay out.
   if (t.kind === "bytes" && t.elem === "u8") return true;
   // `any[]`-declared slots (the jsval-element-array spelling): the engine
   // array exits Array.isArray-gated, elements BY REFERENCE (identity
