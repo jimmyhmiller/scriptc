@@ -11,6 +11,12 @@ const escaped = buf.buffer;
 // bigint values have no representation — only Number(view.getBigUint64(...)).
 const big = view.getBigUint64(0);
 
-// The constructor wants a typed array's own '.buffer'.
-const ab = new ArrayBuffer(8);
-const direct = new DataView(ab);
+// A plain ArrayBuffer VALUE and views over it DO compile (buffer and views
+// share one u8 bytes representation, so aliasing falls out) — what stays
+// fenced is the RESIZABLE buffer, which needs a buffer object distinct from
+// its storage in order to grow...
+const grow = new ArrayBuffer(8, { maxByteLength: 16 });
+
+// ...and an element-REINTERPRETING view, which reads the same bytes as a
+// wider element kind.
+const wide = new Uint32Array(new ArrayBuffer(8) as ArrayBuffer);

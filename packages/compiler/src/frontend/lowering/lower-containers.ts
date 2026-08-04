@@ -5177,6 +5177,31 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
   Float32Array: "f32",
 };
 
+/** True when `node`'s type is the lib's ArrayBuffer (provenance, not the
+ * name — a user's own `interface ArrayBuffer` is an ordinary record).
+ * ArrayBuffer and its u8 views share one IR type, so the TS type is the
+ * ONLY thing that separates `new Uint8Array(buf)` (a VIEW over the
+ * buffer's storage) from `new Uint8Array(otherU8)` (an independent COPY)
+ * — JS gives those two spellings different meanings and so must this. */
+function isArrayBufferTyped(L: Lowerer, node: ts.Expression): boolean {
+  if (isDotBufferAccess(node)) return false;
+  const sym = L.typeOf(node).getSymbol();
+  return sym !== undefined && sym.name === "ArrayBuffer" && L.isStdlibSymbol(sym);
+}
+
+/** `x.buffer` — the SYNTACTIC spelling the view constructors peel to reach
+ * x's own storage. It is ArrayBuffer-typed, so the ArrayBuffer-VALUE paths
+ * must not claim it: `.buffer` has no standalone lowering (nothing names a
+ * borrowed buffer on its own), and the peeling branches already turn
+ * `new DataView(x.buffer, ...)` into a view over x itself. Claiming it here
+ * instead would lower `.buffer` as a value and fence a construct that
+ * works — the 1407-dataview-bounds corpus shape. */
+function isDotBufferAccess(e: ts.Expression): boolean {
+  let n: ts.Expression = e;
+  while (ts.isParenthesizedExpression(n)) n = n.expression;
+  return ts.isPropertyAccessExpression(n) && n.name.text === "buffer";
+}
+
 /** `new Uint8Array(...)` / `new Uint32Array(...)` / `new Float32Array(...)`
    * (stdlib provenance — a user's own class with the name resolves through
    * classBySymbol). Lowered argument shapes: none (empty), a length
@@ -5191,6 +5216,27 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
   export function lowerBytesNew(L: Lowerer, expr: ts.NewExpression, symbol: ts.Symbol | null | undefined): IrExpr | null {
     if (symbol && symbol.name === "DataView" && L.isStdlibSymbol(symbol)) {
       return lowerDataViewNew(L, expr);
+    }
+    // `new ArrayBuffer(n)` as a VALUE: an ArrayBuffer is storage and
+    // nothing else, and every view kind takeable over one here is that
+    // same u8 bytes value — so the buffer IS the allocation, and views
+    // built from it alias it because they are it. The historic fence
+    // (`no free-standing ArrayBuffer value exists`) survives only where it
+    // is still true: the RESIZABLE form needs a buffer object with a
+    // separate length to grow, which this representation has no room for.
+    if (symbol && symbol.name === "ArrayBuffer" && L.isStdlibSymbol(symbol)) {
+      const loc = locOf(expr);
+      const abArgs = expr.arguments ?? [];
+      if (abArgs.length > 1 || abArgs.some(ts.isSpreadElement)) {
+        L.noLowering(
+          `new ArrayBuffer with ${abArgs.length} arguments`,
+          expr,
+          "a maxByteLength options bag makes the buffer resizable, and resizing needs a buffer " +
+            "object distinct from its storage — supported: new ArrayBuffer() or new ArrayBuffer(byteLength)",
+        );
+      }
+      const lenIr = abArgs.length === 1 ? L.lowerExprExpecting(abArgs[0]!, F64) : null;
+      return { kind: "bytesNew", source: lenIr, type: BYTES_U8, loc };
     }
     const elem = symbol ? own(BYTES_CTORS, symbol.name) : undefined;
     if (!elem || !symbol || !L.isStdlibSymbol(symbol)) return null;
@@ -5248,6 +5294,24 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
         }
         const count: IrExpr = { kind: "numLit", value: byteLen / elemSize, type: F64, loc };
         return { kind: "bytesNew", source: count, type, loc };
+      }
+      // An ArrayBuffer-typed VALUE: `new Uint8Array(buf)` is a VIEW over
+      // the buffer's storage in JS, not a copy — a full-length subarray,
+      // which is exactly the borrowing `subarray()` already emits. Only
+      // the u8 kind takes this path: a Uint32Array/Int32Array/Float32Array
+      // over a u8 buffer REINTERPRETS the bytes as a wider element, which
+      // is a different value model and keeps its fence below.
+      if (isArrayBufferTyped(L, argNode)) {
+        if (elem !== "u8") {
+          L.noLowering(
+            `new ${name} over an ArrayBuffer`,
+            argNode,
+            `a ${name} view reinterprets the buffer's bytes as a wider element kind, which has no ` +
+              "lowering — take a Uint8Array view and convert element by element",
+          );
+        }
+        const receiver = L.lowerExpr(argNode);
+        return { kind: "bytesIntrinsic", method: "subarray", receiver, args: [], type, loc };
       }
       const src = L.lowerExpr(argNode);
       if (
@@ -5339,6 +5403,15 @@ const BYTES_CTORS: Record<string, IrBytesElem | undefined> = {
       "views compile over a typed array's own storage — new DataView(x.buffer, byteOffset?, byteLength?) " +
       "where x is a Uint8Array/Uint32Array/Float32Array/Buffer value — or a fresh buffer erased into " +
       "the view: new DataView(new ArrayBuffer(n), ...); free-standing ArrayBuffers have no representation";
+    // An ArrayBuffer-typed VALUE (`const b = new ArrayBuffer(8); new
+    // DataView(b)`): the buffer IS its storage here, so the view borrows
+    // it directly — the same aliasing the `.buffer` spelling below gets,
+    // reached without naming a view to take it from.
+    if (isArrayBufferTyped(L, bufNode)) {
+      const receiver = L.lowerExpr(bufNode);
+      const idxArgs = args.slice(1).map((a) => L.lowerExprExpecting(a, F64));
+      return { kind: "bytesIntrinsic", method: "dataViewNew", receiver, args: idxArgs, type: BYTES_U8, loc };
+    }
     if (!ts.isPropertyAccessExpression(bufNode) || bufNode.name.text !== "buffer" || bufNode.questionDotToken) {
       L.noLowering("new DataView over this buffer expression", bufNode, hint);
     }

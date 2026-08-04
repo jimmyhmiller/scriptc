@@ -1494,6 +1494,16 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
   // DataView and typed-array member surfaces apart; at the IR level both
   // are bytes<u8>.
   if (isStdlibInterface("DataView")) return bytesOf("u8");
+  // ArrayBuffer: the SAME u8 bytes value the views over it are. Storage is
+  // the only thing an ArrayBuffer is, and every view kind that can be
+  // taken over one here (DataView, Uint8Array, Buffer) already IS that
+  // storage — so a shared buffer and its views are one runtime object and
+  // aliasing falls out for free, which is exactly JS's semantics for
+  // `const b = new ArrayBuffer(8); new DataView(b); new Uint8Array(b)`.
+  // Element-reinterpreting views (Uint32Array/Int32Array/Float32Array over
+  // a u8 buffer) keep their fences — those are a different element kind,
+  // not the same bytes. Resizable buffers keep theirs too.
+  if (isStdlibInterface("ArrayBuffer")) return bytesOf("u8");
   // Node's Buffer IS a Uint8Array subclass — ONE runtime representation
   // (the u8 bytes kind). Declared `interface Buffer` by the shipped
   // fallback and by @types/node (whose NonSharedBuffer alias resolves to

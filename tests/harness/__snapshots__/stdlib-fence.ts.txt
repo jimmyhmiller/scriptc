@@ -98,218 +98,200 @@ stdlib-fence.ts:25:12 - error SC2020: 'new Proxy' is part of the standard librar
   24 | const wm = new WeakMap();
   25 | const px = new Proxy({ a: 1 }, {});
      |            ^~~~~~~~~~~~~~~~~~~~~~~
-  26 | const buf = new ArrayBuffer(8);
+  26 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
 
   hint: property-access metaprogramming has no static lowering (every property read must resolve at compile time)
 
-stdlib-fence.ts:26:7 - error SC2020: 'ArrayBuffer' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:26:12 - error SC2020: 'new Set(values)' is part of the standard library types but has no scriptc lowering yet
 
   25 | const px = new Proxy({ a: 1 }, {});
-  26 | const buf = new ArrayBuffer(8);
-     |       ^~~
-  27 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
-
-  hint: no free-standing ArrayBuffer value exists — typed arrays own their storage (new Uint8Array(n) allocates; new Uint8Array(new ArrayBuffer(n)) erases the buffer into the view)
-
-stdlib-fence.ts:26:13 - error SC2020: 'new ArrayBuffer' is part of the standard library types but has no scriptc lowering yet
-
-  25 | const px = new Proxy({ a: 1 }, {});
-  26 | const buf = new ArrayBuffer(8);
-     |             ^~~~~~~~~~~~~~~~~~
-  27 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
-
-  hint: no free-standing ArrayBuffer value exists — typed arrays own their storage: allocate the view directly (new Uint8Array(n)), or erase a fresh buffer into one (new Uint8Array(new ArrayBuffer(n)), new DataView(new ArrayBuffer(n), ...))
-
-stdlib-fence.ts:27:12 - error SC2020: 'new Set(values)' is part of the standard library types but has no scriptc lowering yet
-
-  26 | const buf = new ArrayBuffer(8);
-  27 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
+  26 | const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
      |            ^~~~~~~~~~~~~~~~~~~~~~~~
-  28 | // (new Error / TypeError / RangeError / SyntaxError now LOWER — the error
+  27 | // (new ArrayBuffer(n) now LOWERS — a buffer and its u8 views share one
 
   hint: construct the Set empty and add() each value — only an array of already-legal elements (string or number) seeds a Set
 
-stdlib-fence.ts:31:7 - error SC2020: 'AggregateError' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:32:7 - error SC2020: 'AggregateError' is part of the standard library types but has no scriptc lowering yet
 
-  30 | // and the unlowered members of lowered error objects.)
-  31 | const agg = new AggregateError([]);
+  31 | // and the unlowered members of lowered error objects.)
+  32 | const agg = new AggregateError([]);
      |       ^~~
-  32 | const stack = new Error("boom").stack;
+  33 | const stack = new Error("boom").stack;
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:31:13 - error SC2020: 'new AggregateError' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:32:13 - error SC2020: 'new AggregateError' is part of the standard library types but has no scriptc lowering yet
 
-  30 | // and the unlowered members of lowered error objects.)
-  31 | const agg = new AggregateError([]);
+  31 | // and the unlowered members of lowered error objects.)
+  32 | const agg = new AggregateError([]);
      |             ^~~~~~~~~~~~~~~~~~~~~~
-  32 | const stack = new Error("boom").stack;
+  33 | const stack = new Error("boom").stack;
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:32:15 - error SC2020: 'Error.stack' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:33:15 - error SC2020: 'Error.stack' is part of the standard library types but has no scriptc lowering yet
 
-  31 | const agg = new AggregateError([]);
-  32 | const stack = new Error("boom").stack;
+  32 | const agg = new AggregateError([]);
+  33 | const stack = new Error("boom").stack;
      |               ^~~~~~~~~~~~~~~~~~~~~~~
-  33 | 
+  34 | 
 
   hint: stack traces are not captured (frames would need runtime bookkeeping); name, message, and toString() are available
 
-stdlib-fence.ts:35:15 - error SC2020: 'Math.SQRT2' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:36:15 - error SC2020: 'Math.SQRT2' is part of the standard library types but has no scriptc lowering yet
 
-  34 | // Unlowered members on lowered containers.
-  35 | const sqrt2 = Math.SQRT2;
+  35 | // Unlowered members on lowered containers.
+  36 | const sqrt2 = Math.SQRT2;
      |               ^~~~~~~~~~
-  36 | // (n-ary Math.min/max LOWER now — the variadic battery lives in the
+  37 | // (n-ary Math.min/max LOWER now — the variadic battery lives in the
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:38:17 - error SC2020: 'Math.min' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:39:17 - error SC2020: 'Math.min' is part of the standard library types but has no scriptc lowering yet
 
-  37 | // corpus; the mixed spread/positional list is the form that stays fenced.)
-  38 | const clamped = Math.min(1, ...[2, 3]);
+  38 | // corpus; the mixed spread/positional list is the form that stays fenced.)
+  39 | const clamped = Math.min(1, ...[2, 3]);
      |                 ^~~~~~~~
-  39 | const entries = [1, 2].entries();
+  40 | const entries = [1, 2].entries();
 
   hint: Math.min lowers with any number of plain arguments or ONE number[] spread — mixed spread/positional lists don't: spread a single array (Math.min(...xs))
 
-stdlib-fence.ts:39:7 - error SC2020: 'ArrayIterator<[number, number]>' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:40:7 - error SC2020: 'ArrayIterator<[number, number]>' is part of the standard library types but has no scriptc lowering yet
 
-  38 | const clamped = Math.min(1, ...[2, 3]);
-  39 | const entries = [1, 2].entries();
+  39 | const clamped = Math.min(1, ...[2, 3]);
+  40 | const entries = [1, 2].entries();
      |       ^~~~~~~
-  40 | const arrAt = [1, 2].at(0);
+  41 | const arrAt = [1, 2].at(0);
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:39:17 - error SC2020: 'number[].entries' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:40:17 - error SC2020: 'number[].entries' is part of the standard library types but has no scriptc lowering yet
 
-  38 | const clamped = Math.min(1, ...[2, 3]);
-  39 | const entries = [1, 2].entries();
+  39 | const clamped = Math.min(1, ...[2, 3]);
+  40 | const entries = [1, 2].entries();
      |                 ^~~~~~~~~~~~~~
-  40 | const arrAt = [1, 2].at(0);
+  41 | const arrAt = [1, 2].at(0);
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:41:14 - error SC2020: 'string.normalize' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:42:14 - error SC2020: 'string.normalize' is part of the standard library types but has no scriptc lowering yet
 
-  40 | const arrAt = [1, 2].at(0);
-  41 | const norm = "abc".normalize();
+  41 | const arrAt = [1, 2].at(0);
+  42 | const norm = "abc".normalize();
      |              ^~~~~~~~~~~~~~~
-  42 | const fixed = (1.5).toFixed(); // digit-free toFixed lowers now (the static ties-up integer)
+  43 | const fixed = (1.5).toFixed(); // digit-free toFixed lowers now (the static ties-up integer)
 
   hint: the type checker sees the full standard library, but only the supported surface compiles (https://scriptc.dev/limitations)
 
-stdlib-fence.ts:43:19 - error SC2020: 'Number.prototype.toLocaleString without a locale' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:44:19 - error SC2020: 'Number.prototype.toLocaleString without a locale' is part of the standard library types but has no scriptc lowering yet
 
-  42 | const fixed = (1.5).toFixed(); // digit-free toFixed lowers now (the static ties-up integer)
-  43 | const localized = (1234.5).toLocaleString();
+  43 | const fixed = (1.5).toFixed(); // digit-free toFixed lowers now (the static ties-up integer)
+  44 | const localized = (1234.5).toLocaleString();
      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~
-  44 | 
+  45 | 
 
   hint: the default locale is the host environment's, which a compiled binary cannot carry — pass it explicitly: x.toLocaleString("en-US")
 
-stdlib-fence.ts:48:15 - error SC2020: '.indexOf with 2 arguments' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:49:15 - error SC2020: '.indexOf with 2 arguments' is part of the standard library types but has no scriptc lowering yet
 
-  47 | const nums = [1, 2, 3];
-  48 | const found = nums.indexOf(2, 1);
+  48 | const nums = [1, 2, 3];
+  49 | const found = nums.indexOf(2, 1);
      |               ^~~~~~~~~~~~~~~~~~
-  49 | const joined = nums.join();
+  50 | const joined = nums.join();
 
   hint: the fromIndex parameter has no lowering — slice first, or loop
 
-stdlib-fence.ts:49:16 - error SC2020: '.join with 0 arguments' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:50:16 - error SC2020: '.join with 0 arguments' is part of the standard library types but has no scriptc lowering yet
 
-  48 | const found = nums.indexOf(2, 1);
-  49 | const joined = nums.join();
+  49 | const found = nums.indexOf(2, 1);
+  50 | const joined = nums.join();
      |                ^~~~~~~~~~~
-  50 | nums.forEach((x) => console.log(x), { unused: true }); // thisArg stays fenced
+  51 | nums.forEach((x) => console.log(x), { unused: true }); // thisArg stays fenced
 
   hint: pass the separator explicitly: join(",")
 
-stdlib-fence.ts:50:1 - error SC2020: '.forEach with 2 arguments' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:51:1 - error SC2020: '.forEach with 2 arguments' is part of the standard library types but has no scriptc lowering yet
 
-  49 | const joined = nums.join();
-  50 | nums.forEach((x) => console.log(x), { unused: true }); // thisArg stays fenced
+  50 | const joined = nums.join();
+  51 | nums.forEach((x) => console.log(x), { unused: true }); // thisArg stays fenced
      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  51 | const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
+  52 | const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
 
   hint: the thisArg parameter has no lowering — use an arrow function
 
-stdlib-fence.ts:52:13 - error SC2020: 'JSON.parse with a reviver' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:53:13 - error SC2020: 'JSON.parse with a reviver' is part of the standard library types but has no scriptc lowering yet
 
-  51 | const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
-  52 | const rev = JSON.parse("1", (_k, v) => v);
+  52 | const pos = "abc".includes("b", 1); // the position form lowers now (indexOf's clamp)
+  53 | const rev = JSON.parse("1", (_k, v) => v);
      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  53 | // (stringify with a null replacer + LITERAL space now lowers — the pretty
+  54 | // (stringify with a null replacer + LITERAL space now lowers — the pretty
 
   hint: parse to `unknown` and validate with a checked cast ('as T') instead
 
-stdlib-fence.ts:57:18 - error SC2020: 'JSON.stringify with replacer/space parameters' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:58:18 - error SC2020: 'JSON.stringify with replacer/space parameters' is part of the standard library types but has no scriptc lowering yet
 
-  56 | const toStringify = { a: 1 };
-  57 | const replaced = JSON.stringify(toStringify, (_k, v) => v);
+  57 | const toStringify = { a: 1 };
+  58 | const replaced = JSON.stringify(toStringify, (_k, v) => v);
      |                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  58 | const width = 2;
+  59 | const width = 2;
 
   hint: the serializer is type-directed — shape the value before stringifying
 
-stdlib-fence.ts:59:16 - error SC2020: 'JSON.stringify with replacer/space parameters' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:60:16 - error SC2020: 'JSON.stringify with replacer/space parameters' is part of the standard library types but has no scriptc lowering yet
 
-  58 | const width = 2;
-  59 | const spaced = JSON.stringify(toStringify, null, width);
+  59 | const width = 2;
+  60 | const spaced = JSON.stringify(toStringify, null, width);
      |                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  60 | 
+  61 | 
 
   hint: the serializer is type-directed — shape the value before stringifying
 
-stdlib-fence.ts:65:16 - error SC2020: 'then with 2 arguments' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:66:16 - error SC2020: 'then with 2 arguments' is part of the standard library types but has no scriptc lowering yet
 
-  64 | }
-  65 | const thened = work().then((v) => v + 1, () => 0);
+  65 | }
+  66 | const thened = work().then((v) => v + 1, () => 0);
      |                ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  66 | const caught = work().catch(() => 0);
+  67 | const caught = work().catch(() => 0);
 
   hint: the supported form takes exactly one fulfillment handler — chain .catch(...) for the rejection half
 
-stdlib-fence.ts:72:15 - error SC2020: 'Object.is over a dynamic operand' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:73:15 - error SC2020: 'Object.is over a dynamic operand' is part of the standard library types but has no scriptc lowering yet
 
-  71 | // unions needing narrowing.
-  72 | const dynIs = Object.is(JSON.parse("1") as unknown, 1);
+  72 | // unions needing narrowing.
+  73 | const dynIs = Object.is(JSON.parse("1") as unknown, 1);
      |               ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  73 | function pick(a: string | number, b: number | boolean): boolean {
+  74 | function pick(a: string | number, b: number | boolean): boolean {
 
   hint: validate/narrow the value first (strict equality's rule) — SameValue only differs from === on numbers (NaN, ±0)
 
-stdlib-fence.ts:74:10 - error SC2020: 'Object.is over these union operands' is part of the standard library types but has no scriptc lowering yet
+stdlib-fence.ts:75:10 - error SC2020: 'Object.is over these union operands' is part of the standard library types but has no scriptc lowering yet
 
-  73 | function pick(a: string | number, b: number | boolean): boolean {
-  74 |   return Object.is(a, b); // partially-overlapping unions: narrow first
+  74 | function pick(a: string | number, b: number | boolean): boolean {
+  75 |   return Object.is(a, b); // partially-overlapping unions: narrow first
      |          ^~~~~~~~~~~~~~~
-  75 | }
+  76 | }
 
   hint: union-typed comparisons need one comparable shape (narrow first: check a discriminant field, or compare with '!== undefined'/'!== null' for unit arms)
 
-stdlib-fence.ts:80:7 - error SC2001: values of type '10n' cannot be compiled yet (supported: number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
+stdlib-fence.ts:81:7 - error SC2001: values of type '10n' cannot be compiled yet (supported: number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-  79 | // declaration is a value Node builds and drops — it compiles to nothing).
-  80 | const big = 10n;
+  80 | // declaration is a value Node builds and drops — it compiles to nothing).
+  81 | const big = 10n;
      |       ^~~
-  81 | console.log(big);
+  82 | console.log(big);
 
-stdlib-fence.ts:80:13 - error SC1090: syntax 'BigIntLiteral' is not supported yet
+stdlib-fence.ts:81:13 - error SC1090: syntax 'BigIntLiteral' is not supported yet
 
-  79 | // declaration is a value Node builds and drops — it compiles to nothing).
-  80 | const big = 10n;
+  80 | // declaration is a value Node builds and drops — it compiles to nothing).
+  81 | const big = 10n;
      |             ^~~
-  81 | console.log(big);
+  82 | console.log(big);
 
-stdlib-fence.ts:81:13 - error SC2004: uses of 'big' inherit the blocker on its declaration
+stdlib-fence.ts:82:13 - error SC2004: uses of 'big' inherit the blocker on its declaration
 
-  80 | const big = 10n;
-  81 | console.log(big);
+  81 | const big = 10n;
+  82 | console.log(big);
      |             ^~~
-  82 | 
+  83 | 
 
   hint: the declaration of 'big' did not compile — fix the diagnostic reported there and these sites clear with it
