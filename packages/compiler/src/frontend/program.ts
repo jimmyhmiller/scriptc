@@ -84,7 +84,10 @@ const FORCED_OPTIONS: ts.Ts7CompilerOptions = {
   target: ts.ScriptTarget.ESNext as number,
   module: ts.ModuleKind.ESNext as number,
   moduleResolution: ts.ModuleResolutionKind.Bundler,
-  lib: ["lib.es2025.d.ts"],
+  // esnext.disposable rides along: the tsgo API surface programs reach
+  // through (typescript/unstable/sync) declares `[Symbol.dispose]()`, so
+  // es2025 alone cannot typecheck a program that imports it.
+  lib: ["lib.es2025.d.ts", "lib.esnext.disposable.d.ts"],
   types: [],
   allowImportingTsExtensions: true,
   allowJs: true,
