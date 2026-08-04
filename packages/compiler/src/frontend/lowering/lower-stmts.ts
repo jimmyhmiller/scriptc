@@ -2881,6 +2881,44 @@ export function lowerVarDecl(L: Lowerer, decl: ts.VariableDeclaration, isLet: bo
     // put its fences on the build.
     if (provenanceElidedConstDecl(L, decl)) return null;
 
+    // THE EXHAUSTIVENESS GUARD — `const _exhaustive: never = t` in a
+    // switch's default arm (or an else branch), the standard way to make
+    // tsc prove a discriminated union was covered. The binding's DECLARED
+    // type is `never`, and a never slot is f64 (types.ts: any
+    // representation is unobservable) — so coercing the initializer into
+    // it asks a union to become a number and fails with a baffling
+    // "expected 'number'". The claim that never construction sites cannot
+    // exist held only until this idiom: tsc narrows `t` to never here
+    // while the VALUE is still the union.
+    //
+    // Reaching this statement means the union carried a tag the switch
+    // did not cover, so the binding can hold nothing meaningful and
+    // nothing can meaningfully read it (never is assignable TO anything,
+    // but a read answers the uninhabited slot either way). The
+    // initializer still EVALUATES — JS would run its effects before the
+    // assignment — and the slot takes the cheap zero.
+    if (
+      decl.type !== undefined &&
+      decl.type.kind === ts.SyntaxKind.NeverKeyword &&
+      decl.initializer !== undefined &&
+      ts.isIdentifier(decl.name)
+    ) {
+      const declSym = L.checker.getSymbolAtLocation(decl.name);
+      // A module-level binding already has global storage of its own —
+      // leave it to the ordinary path rather than minting a second slot.
+      if (declSym === undefined || !L.globalsBySymbol.has(declSym)) {
+        const loc = locOf(decl);
+        const evaluate: IrStmt = { kind: "exprStmt", expr: L.lowerExpr(decl.initializer), loc };
+        const local = L.declareLocal(decl.name, decl.name.text, F64, isLet);
+        const zero: IrExpr = { kind: "numLit", value: 0, type: F64, loc };
+        return {
+          kind: "block",
+          body: [evaluate, { kind: "varDecl", localId: local.id, init: zero, loc }],
+          loc,
+        };
+      }
+    }
+
     // A TRAP declaration — the initializer's chain roots at an
     // ambient-undefined name (`declare function factory...; const make =
     // factory<T>()`): Node throws the root's ReferenceError while
