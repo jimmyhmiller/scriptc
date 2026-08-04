@@ -714,6 +714,30 @@ static const struct { size_t rc; size_t len; size_t cap; char data[4]; }
  * yield the two lone surrogate halves, each half is U+FFFD here
  * (divergence 2 — the same substitution the island's boundary marshal
  * applied). Borrows both; returns a +1 string[]. */
+/* split(separator, limit): the limit is ToUint32 per spec (22.1.3.23 step
+ * 6), so it truncates the piece list — a limit of 0 yields [] and an
+ * omitted limit rides SIZE_MAX from the no-limit entry point below. The
+ * pieces themselves are exactly scr_str_split's. */
+ScrArr *scr_str_split_n(ScrStr *s, ScrStr *sep, double limit) {
+  double lim = scr_to_integer_or_infinity(limit);
+  /* ToUint32: modulo 2^32 with the spec's truncate-then-wrap. */
+  size_t cap;
+  if (!(lim > 0)) {
+    cap = 0;
+  } else if (lim >= 4294967296.0) {
+    cap = (size_t)fmod(lim, 4294967296.0);
+  } else {
+    cap = (size_t)lim;
+  }
+  if (cap == 0) return scr_arr_new(SCR_ELEM_STR, 0);
+  ScrArr *all = scr_str_split(s, sep);
+  if ((size_t)scr_arr_len(all) <= cap) return all;
+  /* Truncate to the first `cap` pieces; the tail's refs go with it. */
+  ScrArr *out = scr_arr_slice(all, 0, (double)cap);
+  scr_arr_release(all);
+  return out;
+}
+
 ScrArr *scr_str_split(ScrStr *s, ScrStr *sep) {
   ScrArr *out = scr_arr_new(SCR_ELEM_STR, 0);
   if (sep->len == 0) {

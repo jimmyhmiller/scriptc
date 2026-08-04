@@ -1127,7 +1127,12 @@ export function emitExpr(E: CEmitter, e: IrExpr): Temp {
           case "trimEnd":
             return E.newTemp(e.type, `scr_str_trim_end(${r.name})`);
           case "split":
-            return E.newTemp(e.type, `scr_str_split(${r.name}, ${args[0]!.name})`);
+            return E.newTemp(
+              e.type,
+              args[1]
+                ? `scr_str_split_n(${r.name}, ${args[0]!.name}, ${args[1].name})`
+                : `scr_str_split(${r.name}, ${args[0]!.name})`,
+            );
           case "padStart":
             return E.newTemp(
               e.type,

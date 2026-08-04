@@ -578,6 +578,9 @@ ScrStr *scr_str_trim_end(ScrStr *s);
  * empty pieces kept. Borrows both; returns a +1 string[] (SCR_ELEM_STR). */
 struct ScrArr;
 struct ScrArr *scr_str_split(ScrStr *s, ScrStr *sep);
+/* split(sep, limit): the spec's ToUint32 limit truncates the piece list
+ * (22.1.3.23 step 6); the pieces are exactly scr_str_split's. */
+struct ScrArr *scr_str_split_n(ScrStr *s, ScrStr *sep, double limit);
 
 /* padStart(maxLength, fill)/padEnd — ECMA StringPad, UTF-16 unit counts.
  * Target at or below the length (or empty fill) returns the receiver
