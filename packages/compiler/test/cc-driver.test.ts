@@ -58,6 +58,29 @@ test("unknown SCRIPTC_CC values are rejected", () => {
   expect(() => resolveCc({ SCRIPTC_CC: "gcc" })).toThrow(/unknown SCRIPTC_CC/);
 });
 
+test("SCRIPTC_CC may name a compiler binary instead of leaving it to PATH", () => {
+  const d = resolveCc({ SCRIPTC_CC: "/usr/bin/clang" }, "darwin");
+  expect(d.argv).toEqual(["/usr/bin/clang"]);
+  expect(d.target).toBeNull();
+
+  const linux = resolveCc({ SCRIPTC_CC: "/opt/toolchain/bin/cc" }, "linux");
+  expect(linux.argv).toEqual(["/opt/toolchain/bin/cc"]);
+  expect(linux.targetArgs).toEqual(["-D_GNU_SOURCE"]);
+
+  // A named clang has no cross sysroots either — same refusal as bare clang.
+  expect(() => resolveCc({ SCRIPTC_CC: "/usr/bin/clang", SCRIPTC_TARGET: "aarch64-linux-gnu" })).toThrow(
+    /requires SCRIPTC_CC=zigcc/,
+  );
+});
+
+/* Relative paths would resolve against a DIFFERENT cwd depending on which
+ * inputs the build needs: program compiles run in the process cwd, vendored
+ * object builds run in a temp build dir. Refused up front rather than
+ * ENOENT-ing only on builds that happen to pull in regex or zlib. */
+test("a relative SCRIPTC_CC path is refused, not silently cwd-dependent", () => {
+  expect(() => resolveCc({ SCRIPTC_CC: "./cc" })).toThrow(/must be an absolute path/);
+  expect(() => resolveCc({ SCRIPTC_CC: "build/bin/clang" })).toThrow(/must be an absolute path/);
+});
 test("zigcc resolves to `zig cc`; linux triples add -target and -D_GNU_SOURCE", () => {
   const native = resolveCc({ SCRIPTC_CC: "zigcc" }, "darwin");
   expect(native.argv).toEqual(["zig", "cc"]);

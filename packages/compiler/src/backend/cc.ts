@@ -446,8 +446,24 @@ export function resolveCc(
     }
     return { argv: ["clang"], target: null, ...hostArgs };
   }
+  // An explicit binary: SCRIPTC_CC=/usr/bin/clang names the compiler instead
+  // of leaving it to PATH. It must be ABSOLUTE — the vendored-object builds
+  // run their compiles with cwd set to a temp build dir, so a relative path
+  // would work for a plain program and mysteriously ENOENT the moment the
+  // build needed regex or zlib objects. Same no-sysroots rule as bare clang.
+  if (cc.includes("/")) {
+    if (!isAbsolute(cc)) {
+      throw new Error(`SCRIPTC_CC='${cc}' must be an absolute path (vendored builds compile from a temp cwd).`);
+    }
+    if (target !== "") {
+      throw new Error(
+        `SCRIPTC_TARGET=${target} requires SCRIPTC_CC=zigcc — a named clang has no cross-target sysroots.`,
+      );
+    }
+    return { argv: [cc], target: null, ...hostArgs };
+  }
   if (cc !== "zigcc") {
-    throw new Error(`unknown SCRIPTC_CC '${cc}' (supported: clang, zigcc)`);
+    throw new Error(`unknown SCRIPTC_CC '${cc}' (supported: clang, zigcc, or a path to a compiler)`);
   }
   if (target === "") return { argv: ["zig", "cc"], target: null, ...hostArgs };
   const linux = target.includes("linux");
