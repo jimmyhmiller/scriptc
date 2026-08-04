@@ -1886,6 +1886,25 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     // builds keep the jsval mapping below (an engine promise is one
     // handle).
     if (arg.flags & ts.TypeFlags.Any && !ctx.dynamic) return { kind: "promise", inner: DYN };
+    // Promise<undefined> and Promise<void | undefined> ARE Promise<void>:
+    // awaiting either yields undefined and there is no second state to tell
+    // apart. This must be decided on the TS type, BEFORE mapping: the union
+    // of void and undefined collapses to a single unit arm, which is not a
+    // mappable union at all, so mapType answers null and the promise — and
+    // with it the whole expression — fenced. tsc produces exactly this
+    // spelling from a rejection swallow: `p.catch(() => undefined)` over a
+    // `Promise<void>` combines to `Promise<void | undefined>`, which is why
+    // that idiom was rejected (along with the `(): undefined =>` form the
+    // diagnostic's own hint recommended, which fenced identically).
+    // `null` deliberately does NOT collapse here: `await p === null` is
+    // observably different from undefined.
+    {
+      const parts = arg.isUnionType() ? arg.getTypes() : [arg];
+      const UNDEF_ISH = ts.TypeFlags.Void | ts.TypeFlags.Undefined;
+      if (parts.length > 0 && parts.every((p) => (p.flags & UNDEF_ISH) !== 0)) {
+        return { kind: "promise", inner: VOID };
+      }
+    }
     const inner = mapType(arg, ctx);
     if (!inner) return null;
     return { kind: "promise", inner };
