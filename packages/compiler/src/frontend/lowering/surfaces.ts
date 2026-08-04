@@ -341,7 +341,16 @@ export const COMPOUND_ASSIGN_OPS: Partial<Record<ts.SyntaxKind, CompoundOp>> = {
  * per site instead of silently dropping arguments. */
 export const STR_METHODS: Record<
   string,
-  { method: IrStrIntrinsicMethod; result: IrType; minArgs: number; maxArgs: number }
+  {
+    method: IrStrIntrinsicMethod;
+    result: IrType;
+    minArgs: number;
+    maxArgs: number;
+    /** Manifest note in place of the generated arity sentence — for the
+     * methods whose arity alone would over-claim (split's limit is the
+     * string-separator form's only). */
+    note?: string;
+  }
 > = {
   charCodeAt: { method: "charCodeAt", result: F64, minArgs: 1, maxArgs: 1 },
   charAt: { method: "charAt", result: STRING, minArgs: 1, maxArgs: 1 },
@@ -364,12 +373,25 @@ export const STR_METHODS: Record<
   // deprecated twins — same behavior, per spec).
   trimLeft: { method: "trimStart", result: STRING, minArgs: 0, maxArgs: 0 },
   trimRight: { method: "trimEnd", result: STRING, minArgs: 0, maxArgs: 0 },
-  // The STRING-separator split, no limit (the lib's limit parameter
-  // fences by arity here; regex separators lowered earlier as
-  // regexIntrinsic). Empty separator splits per UTF-16 code unit —
-  // astral halves become U+FFFD (SEMANTICS.md divergence 2, the same
-  // substitution the island's boundary marshal applied).
-  split: { method: "split", result: arrayOf(STRING), minArgs: 1, maxArgs: 1 },
+  // The STRING-separator split, with the spec's optional ToUint32 limit
+  // (regex separators lowered earlier as regexIntrinsic). Empty separator
+  // splits per UTF-16 code unit — astral halves become U+FFFD
+  // (SEMANTICS.md divergence 2, the same substitution the island's
+  // boundary marshal applied).
+  split: {
+    method: "split",
+    result: arrayOf(STRING),
+    minArgs: 1,
+    maxArgs: 2,
+    // The arity alone would read as a claim about every split call: the
+    // limit is this table's (string-separator) form only — a regex
+    // separator lowers through the regex surface, which takes just the
+    // separator and refuses a limit per site.
+    note:
+      "the lowered call form takes 1 to 2 arguments — the limit belongs to the " +
+      "string-separator form; a regex separator lowers through the regex surface, " +
+      "which takes the separator alone",
+  },
   // padStart/padEnd with the fill omitted: Node pads with " " — the
   // lowering completes the default (lowerStringMethodCall).
   padStart: { method: "padStart", result: STRING, minArgs: 1, maxArgs: 2 },

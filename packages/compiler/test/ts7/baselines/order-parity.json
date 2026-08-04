@@ -5476,6 +5476,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2676-string-split-limit.ts": {
+   "order": [
+    "<repo>/tests/corpus/2676-string-split-limit.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"

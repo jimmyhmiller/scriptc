@@ -173,7 +173,7 @@ export function generateSurfaceManifest(compilerVersion: string): SurfaceManifes
       kind: "stdlib",
       name: `string.prototype.${name}`,
       status: "static",
-      note: arityNote(entry.minArgs, entry.maxArgs),
+      note: entry.note ?? arityNote(entry.minArgs, entry.maxArgs),
     });
   }
   for (const name of [...ARRAY_METHODS]) {

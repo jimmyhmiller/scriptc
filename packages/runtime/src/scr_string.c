@@ -678,18 +678,16 @@ ScrStr *scr_str_trim_end(ScrStr *s) {
 static const struct { size_t rc; size_t len; size_t cap; char data[4]; }
     scr_lit_fffd = {SIZE_MAX, 3, 3, "\xEF\xBF\xBD"};
 
-/* split(separator) with a STRING separator, no limit (ECMA-262 22.1.3.23):
- * an empty separator splits into single UTF-16 code units ("".split("") is
- * [] — no probe matches nothing); a non-empty separator splits on every
- * byte-level occurrence (well-formed UTF-8 is self-synchronizing, so byte
- * matches are exactly code-point matches), keeping empty pieces at the
- * ends and between adjacent separators; an empty subject with a non-empty
- * separator is [""]. Where JS's per-unit split of an astral char would
- * yield the two lone surrogate halves, each half is U+FFFD here
- * (divergence 2 — the same substitution the island's boundary marshal
- * applied). Borrows both; returns a +1 string[]. */
-ScrArr *scr_str_split(ScrStr *s, ScrStr *sep) {
+/* The split walk shared by both entry points, stopping at `cap` pieces
+ * (SIZE_MAX for the unbounded split). A limited split's pieces are a
+ * PREFIX of the unbounded list, so ending the walk at the cap answers the
+ * same array while touching only as much of the subject as the cap needs
+ * — "x".repeat(1e7).split("", 1) is one piece and one probe, not ten
+ * million strings thrown away. Borrows both; returns a +1 string[]. */
+static ScrArr *scr_split_capped(ScrStr *s, ScrStr *sep, size_t cap) {
   ScrArr *out = scr_arr_new(SCR_ELEM_STR, 0);
+  if (cap == 0) return out;
+  size_t n = 0;
   if (sep->len == 0) {
     size_t i = 0;
     while (i < s->len) {
@@ -697,10 +695,12 @@ ScrArr *scr_str_split(ScrStr *s, ScrStr *sep) {
       uint32_t cp = scr_utf8_decode(s->data + i, &adv);
       if (cp >= 0x10000) { /* two units in JS: both halves become U+FFFD */
         scr_arr_push_ref(out, scr_str_retain((ScrStr *)&scr_lit_fffd));
+        if (++n == cap) return out; /* an odd cap keeps just the first half */
         scr_arr_push_ref(out, scr_str_retain((ScrStr *)&scr_lit_fffd));
       } else {
         scr_arr_push_ref(out, scr_str_from_span(s->data + i, adv));
       }
+      if (++n == cap) return out;
       i += adv;
     }
     return out;
@@ -712,10 +712,41 @@ ScrArr *scr_str_split(ScrStr *s, ScrStr *sep) {
     if (!found) break;
     size_t at = (size_t)(found - s->data);
     scr_arr_push_ref(out, scr_str_from_span(s->data + start, at - start));
+    if (++n == cap) return out; /* the cap stops the scan mid-subject */
     start = at + sep->len;
   }
   scr_arr_push_ref(out, scr_str_from_span(s->data + start, s->len - start));
   return out;
+}
+
+/* split(separator, limit): the limit is ToUint32 per spec (22.1.3.23 step
+ * 4), so it bounds the piece list — a limit of 0 yields []. An OMITTED
+ * limit never reaches here: the frontend either calls scr_str_split (the
+ * no-limit entry point) or substitutes the unlimited sentinel 2^32-1, which
+ * ToUint32 maps to itself. The pieces are exactly scr_str_split's. */
+ScrArr *scr_str_split_n(ScrStr *s, ScrStr *sep, double limit) {
+  /* ToUint32: modulo 2^32 with the spec's truncate-then-wrap. */
+  size_t cap = 0;
+  if (isfinite(limit) && limit != 0) {
+    double wrapped = fmod(trunc(limit), 4294967296.0);
+    if (wrapped < 0) wrapped += 4294967296.0;
+    cap = (size_t)wrapped;
+  }
+  return scr_split_capped(s, sep, cap);
+}
+
+/* split(separator) with a STRING separator, no limit (ECMA-262 22.1.3.23):
+ * an empty separator splits into single UTF-16 code units ("".split("") is
+ * [] — no probe matches nothing); a non-empty separator splits on every
+ * byte-level occurrence (well-formed UTF-8 is self-synchronizing, so byte
+ * matches are exactly code-point matches), keeping empty pieces at the
+ * ends and between adjacent separators; an empty subject with a non-empty
+ * separator is [""]. Where JS's per-unit split of an astral char would
+ * yield the two lone surrogate halves, each half is U+FFFD here
+ * (divergence 2 — the same substitution the island's boundary marshal
+ * applied). Borrows both; returns a +1 string[]. */
+ScrArr *scr_str_split(ScrStr *s, ScrStr *sep) {
+  return scr_split_capped(s, sep, SIZE_MAX);
 }
 
 /* StringPad (ECMA-262 22.1.3.16/17): target length in UTF-16 units, the

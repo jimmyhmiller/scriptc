@@ -86,6 +86,24 @@ function lowerOptionalDefaultArg(
     : L.lowerExprExpecting(node, expected);
 }
 
+function lowerSplitLimit(L: Lowerer, node: ts.Expression): IrExpr {
+  const loc = locOf(node);
+  const unlimited: IrExpr = { kind: "numLit", value: 4294967295, type: F64, loc };
+  const undefinedArg = lowerStaticallyUndefinedArg(L, node);
+  if (undefinedArg) return defaultAfterUndefined(undefinedArg, unlimited);
+  const value = L.lowerExpr(node);
+  if (value.type.kind === "f64") return value;
+  if (value.type.kind === "union") {
+    const def = L.unions.get(value.type.unionId);
+    const numberTag = L.armTag(value.type.unionId, F64);
+    const undefinedTag = L.armTag(value.type.unionId, UNDEFINED_T);
+    if (def?.arms.length === 2 && numberTag >= 0 && undefinedTag >= 0) {
+      return { kind: "nullish", left: value, right: unlimited, type: F64, loc };
+    }
+  }
+  return L.coerceToExpected(value, F64);
+}
+
 /** Ambient array method calls. `push`/`pop`/`indexOf`/`includes`/`join`
    * lower to arrIntrinsic; the HOF family — `map`/`filter`/`forEach`/
    * `find`/`some`/`every`/`flatMap`/`reduce`/`reduceRight` — desugars to a
@@ -5040,7 +5058,8 @@ const ITER_TERMINALS = new Set(["toArray", "forEach", "reduce", "some", "every",
       );
     }
     const receiver = dynReceiver ? dynReceiver() : L.lowerExpr(access.expression);
-    const args = call.arguments.map((a) => L.lowerExpr(a));
+    const args = call.arguments.map((a, i) =>
+      entry.method === "split" && i === 1 ? lowerSplitLimit(L, a) : L.lowerExpr(a));
     // split's separator must BE a string here (a regex argument was
     // claimed by lowerRegexMethodCall before this path) — the lib's
     // `string | RegExp` union has no lowering as a VALUE.

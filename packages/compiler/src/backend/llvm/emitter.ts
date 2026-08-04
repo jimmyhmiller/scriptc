@@ -8760,7 +8760,9 @@ class LlEmitter {
       case "trimEnd":
         return call("scr_str_trim_end", "ptr (ptr)", `ptr ${r.name}`, "ptr", true);
       case "split":
-        return call("scr_str_split", "ptr (ptr, ptr)", `ptr ${r.name}, ptr ${args[0]!.name}`, "ptr", true);
+        return args[1]
+          ? call("scr_str_split_n", "ptr (ptr, ptr, double)", `ptr ${r.name}, ptr ${args[0]!.name}, double ${args[1].name}`, "ptr", true)
+          : call("scr_str_split", "ptr (ptr, ptr)", `ptr ${r.name}, ptr ${args[0]!.name}`, "ptr", true);
       case "padStart":
         return call(
           "scr_str_pad_start",
