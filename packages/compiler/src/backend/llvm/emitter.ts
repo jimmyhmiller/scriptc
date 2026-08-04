@@ -8706,6 +8706,37 @@ class LlEmitter {
         return call("scr_str_utf16_len", "double (ptr)", `ptr ${r.name}`, "double", false);
       case "charCodeAt":
         return call("scr_str_char_code_at", "double (ptr, double)", `ptr ${r.name}, double ${args[0]!.name}`, "double", false);
+      case "codePointAt": {
+        // JS codePointAt: undefined past the end, else the code point. The
+        // runtime's -1 is the impossible-code-point sentinel for the absent
+        // arm; the branch mirrors arrIntrinsic shift's union construction.
+        if (e.type.kind !== "union") throw new Error("llvm emitter bug: codePointAt result is not a union");
+        const def = this.unionsById.get(e.type.unionId);
+        const tag = def ? def.arms.findIndex((a) => a.kind === "f64") : -1;
+        const undefTag = this.undefinedArmTag(e.type);
+        if (tag < 0 || undefTag < 0) throw new Error("llvm emitter bug: codePointAt union lacks its arms");
+        this.declare(`declare double @scr_str_code_point_at(ptr, double)`);
+        const cp = B.tmp();
+        B.line(`${cp} = call double @scr_str_code_point_at(ptr ${r.name}, double ${args[0]!.name})`);
+        const has = B.tmp();
+        B.line(`${has} = fcmp oge double ${cp}, ${f64Lit(0)}`);
+        const slot = B.slot();
+        B.entryAllocas.push(`${slot} = alloca ptr`);
+        const lp = B.newLabel("cpa.p");
+        const la = B.newLabel("cpa.a");
+        const lj = B.newLabel("cpa.j");
+        B.condBr(has, lp, la);
+        B.startBlock(lp);
+        B.line(`store ptr ${this.unionNewOwned(tag, { name: cp, type: F64 })}, ptr ${slot}`);
+        B.br(lj);
+        B.startBlock(la);
+        B.line(`store ptr ${this.unitInstanceRef(e.type.unionId, undefTag)}, ptr ${slot}`);
+        B.br(lj);
+        B.startBlock(lj);
+        const t = B.tmp();
+        B.line(`${t} = load ptr, ptr ${slot}`);
+        return this.own({ name: t, type: e.type });
+      }
       case "charAt":
         return call("scr_str_char_at", "ptr (ptr, double)", `ptr ${r.name}, double ${args[0]!.name}`, "ptr", true);
       case "indexOf":

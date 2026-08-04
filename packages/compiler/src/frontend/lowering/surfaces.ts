@@ -344,6 +344,10 @@ export const STR_METHODS: Record<
   { method: IrStrIntrinsicMethod; result: IrType; minArgs: number; maxArgs: number }
 > = {
   charCodeAt: { method: "charCodeAt", result: F64, minArgs: 1, maxArgs: 1 },
+  // codePointAt's RESULT is the interned `number | undefined` union, not
+  // this fixed type — the lowering substitutes it (JS answers undefined
+  // past the end, which NaN could not spell without diverging).
+  codePointAt: { method: "codePointAt", result: F64, minArgs: 1, maxArgs: 1 },
   charAt: { method: "charAt", result: STRING, minArgs: 1, maxArgs: 1 },
   indexOf: { method: "indexOf", result: F64, minArgs: 1, maxArgs: 2 },
   // includes with a position argument is indexOf's clamp exactly (the

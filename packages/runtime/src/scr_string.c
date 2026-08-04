@@ -474,6 +474,32 @@ double scr_str_char_code_at(ScrStr *s, double i) {
   return mid ? (double)(0xDC00 + (v & 0x3FF)) : (double)(0xD800 + (v >> 10));
 }
 
+/* codePointAt(index) (ECMA-262 22.1.3.4): the code point whose first UTF-16
+ * unit sits at `index` — an astral pair read at its HIGH half answers the
+ * whole code point, read at its LOW half answers that lone low surrogate,
+ * exactly charCodeAt's view of the same string. An out-of-range index is
+ * `undefined` in JS; -1 carries that back (code points are never negative)
+ * and the emitter spells it as the union's undefined arm. */
+double scr_str_code_point_at(ScrStr *s, double i) {
+  double idx = scr_to_integer_or_infinity(i);
+  if (!(idx >= 0)) return -1; /* negative or -Infinity */
+  /* UTF-16 length <= byte length always, so this also fences the cast. */
+  if (idx >= (double)s->len) return -1;
+  ScrSidx *e = scr_sidx(s);
+  if (e->u16len == s->len) return (double)(unsigned char)s->data[(size_t)idx];
+  bool mid;
+  size_t off = scr_u16_to_byte_c(s, e, (size_t)idx, &mid);
+  if (off >= s->len) return -1; /* idx >= length */
+  size_t adv;
+  uint32_t cp = scr_utf8_decode(s->data + off, &adv);
+  if (cp < 0x10000) return (double)cp;
+  if (mid) {
+    uint32_t v = cp - 0x10000;
+    return (double)(0xDC00 + (v & 0x3FF));
+  }
+  return (double)cp;
+}
+
 double scr_str_index_of(ScrStr *s, ScrStr *needle, double fromIndex) {
   double pos = scr_to_integer_or_infinity(fromIndex);
   ScrSidx *e = scr_sidx(s);

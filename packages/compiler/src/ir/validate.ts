@@ -31,6 +31,7 @@ export const STR_INTRINSIC_SIGS: Record<
 > = {
   length: { argTypes: [], minArgs: 0, result: F64 },
   charCodeAt: { argTypes: [F64], minArgs: 1, result: F64 },
+  codePointAt: { argTypes: [F64], minArgs: 1, result: F64 }, // union-checked below
   charAt: { argTypes: [F64], minArgs: 1, result: STRING },
   indexOf: { argTypes: [STRING, F64], minArgs: 1, result: F64 },
   includes: { argTypes: [STRING, F64], minArgs: 1, result: BOOL },
@@ -2090,6 +2091,20 @@ function validateFunction(
           const want = sig.argTypes[i];
           if (want) expectType(a, want, `strIntrinsic ${e.method} arg ${i}`);
         });
+        if (e.method === "codePointAt") {
+          // The result is the interned `number | undefined` union: JS
+          // answers undefined past the end, and the -1 the runtime returns
+          // is the emitter's sentinel for that arm, never a value.
+          const rdef = e.type.kind === "union" ? unions.get(e.type.unionId) : undefined;
+          if (
+            !rdef ||
+            !rdef.arms.some((a) => a.kind === "undefinedT") ||
+            !rdef.arms.some((a) => a.kind === "f64")
+          ) {
+            err("strIntrinsic codePointAt result must be the number|undefined union", e.loc);
+          }
+          break;
+        }
         if (!typeEquals(e.type, sig.result)) {
           err(`strIntrinsic ${e.method} must be ${sig.result.kind}, got ${e.type.kind}`, e.loc);
         }

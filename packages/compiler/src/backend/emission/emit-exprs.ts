@@ -1073,6 +1073,20 @@ export function emitExpr(E: CEmitter, e: IrExpr): Temp {
             return E.newTemp(e.type, `scr_str_utf16_len(${r.name})`);
           case "charCodeAt":
             return E.newTemp(e.type, `scr_str_char_code_at(${r.name}, ${args[0]!.name})`);
+          case "codePointAt": {
+            // JS codePointAt: undefined past the end, else the code point.
+            // The runtime's -1 is the impossible-code-point sentinel for
+            // the absent arm; union construction is type-directed here,
+            // the shift/envGet convention.
+            if (e.type.kind !== "union") throw new Error("emitter bug: codePointAt result is not a union");
+            const def = E.unionsById.get(e.type.unionId);
+            const tag = def ? def.arms.findIndex((a) => a.kind === "f64") : -1;
+            const undefTag = E.undefinedArmTag(e.type);
+            if (tag < 0 || undefTag < 0) throw new Error("emitter bug: codePointAt union lacks its arms");
+            const absent = E.unitInstanceRef(e.type.unionId, undefTag);
+            const cp = E.newTemp(F64, `scr_str_code_point_at(${r.name}, ${args[0]!.name})`);
+            return E.newTemp(e.type, `${cp.name} < 0 ? ${absent} : scr_union_new_f64(${tag}, ${cp.name})`);
+          }
           case "charAt":
             return E.newTemp(e.type, `scr_str_char_at(${r.name}, ${args[0]!.name})`);
           case "indexOf":
