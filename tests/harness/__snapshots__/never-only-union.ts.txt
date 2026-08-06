@@ -1,0 +1,17 @@
+never-only-union.ts:17:7 - error SC2009: values of type 'never[]' cannot be compiled: the array shape is supported, but its element type 'never' does not compile
+
+  16 | 
+  17 | const empty: None[] = [];
+     |       ^~~~~
+  18 | console.log(empty);
+
+  hint: the outer shape is supported — the named component is the blocker; restate it inside the compilable set (number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
+
+never-only-union.ts:18:13 - error SC2004: uses of 'empty' inherit the blocker on its declaration
+
+  17 | const empty: None[] = [];
+  18 | console.log(empty);
+     |             ^~~~~
+  19 | 
+
+  hint: the declaration of 'empty' did not compile — fix the diagnostic reported there and these sites clear with it

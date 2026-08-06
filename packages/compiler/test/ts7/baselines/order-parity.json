@@ -5476,6 +5476,12 @@
    ],
    "diags": []
   },
+  "<repo>/tests/corpus/2689-never-union-parts.ts": {
+   "order": [
+    "<repo>/tests/corpus/2689-never-union-parts.ts"
+   ],
+   "diags": []
+  },
   "<repo>/tests/corpus/300-if-else.ts": {
    "order": [
     "<repo>/tests/corpus/300-if-else.ts"
@@ -7284,6 +7290,12 @@
   "<repo>/tests/diagnostics/namespaces.ts": {
    "order": [
     "<repo>/tests/diagnostics/namespaces.ts"
+   ],
+   "diags": []
+  },
+  "<repo>/tests/diagnostics/never-only-union.ts": {
+   "order": [
+    "<repo>/tests/diagnostics/never-only-union.ts"
    ],
    "diags": []
   },

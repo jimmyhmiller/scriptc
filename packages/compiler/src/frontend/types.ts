@@ -2361,6 +2361,28 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
     try {
       const byKey = new Map<string, IrType>();
       for (const part of widened.getTypes()) {
+        // An EMPTY INTERSECTION is UNINHABITED, so it contributes no arm.
+        // Intersecting a union DISTRIBUTES over its arms — `Big & { kind:
+        // "func" }` is `(arm0 & F) | (arm1 & F) | ...` — and the arms whose
+        // discriminant conflicts with the filter intersect to nothing. tsc
+        // does NOT absorb those out of the result the way it absorbs a bare
+        // never: it keeps them as INTERSECTION parts (the Never flag is not
+        // set) that expose zero properties and display as "never". Unskipped,
+        // such a part maps to nothing, and the whole union goes down with it
+        // — a perfectly compilable two-arm union refused as "its arm 'never'
+        // does not compile" (see tests/corpus/2689-never-union-parts.ts).
+        // `Extract<Big, F>` does NOT produce this: the conditional's false
+        // branch is a bare never, which tsc DOES absorb, so only the matching
+        // arms survive to reach the mapper at all.
+        //
+        // The explicit-`never` half of the test is the belt: tsc absorbs a
+        // never part out of every union it builds, so nothing in the corpus
+        // reaches it — but if one ever did arrive, the standalone never->f64
+        // slot (mapTypeInner, "nothing observes an uninhabited value") would
+        // answer for it and the union would silently gain a PHANTOM f64 arm,
+        // shifting every later arm's tag. That failure is a miscompile rather
+        // than a refusal, so it is worth refusing to rely on the absorption.
+        if (isUninhabitedUnionPart(part, checker)) continue;
         // A `void` PART is inhabited only by undefined (`Promise<void> |
         // void` return types, `string | void`): it becomes the undefinedT
         // unit arm, exactly like an undefined part — the value either
@@ -2396,6 +2418,16 @@ function mapTypeInner(type: ts.Type, ctx: TypeMapperCtx): IrType | null {
         byKey.set(typeKey(mapped), mapped);
       }
       const arms = [...byKey.values()];
+      // EVERY part was uninhabited — a distributed intersection that matched
+      // nothing (`Shape & { kind: "nope" }`, which tsc keeps as a union of
+      // empty intersections). There is no value to represent and no arm to
+      // tag, so decline exactly as the narrowed-arm builder does. Falling
+      // through with an empty list would reach the multi-arm builder and
+      // mint a def the validator rejects ("union uN: fewer than 2 arms"),
+      // turning a type the checker itself calls never into an internal
+      // compiler error instead of the ordinary component refusal
+      // (tests/diagnostics/never-only-union.ts pins that refusal).
+      if (arms.length === 0) return null;
       // A single surviving UNIT arm cannot stand alone (degenerate — the
       // checker collapsed everything else away); anything else single is
       // just that type. A single arm UNDER A MINTED PLACEHOLDER cannot
@@ -3346,6 +3378,21 @@ export function dynSubsumableUnionArm(arm: IrType, ctx: TypeMapperCtx): boolean 
 
 /** Arm kinds with no home in a compiled union (mapTypeInner's union rule):
  * no runtime narrowing test exists against sibling data arms. */
+/** A union PART no value can ever carry: an explicit `never`, or an
+ * intersection tsc reduced to nothing (`T & { kind: "a" }` over a
+ * non-matching arm — the Never flag is NOT set, but it has no properties
+ * and prints as "never"). The arm builder skips these, so every place that
+ * reasons about arm COUNTS has to skip them the same way or it will
+ * describe a union the mapper never built. */
+function isUninhabitedUnionPart(part: ts.Type, checker: TypeMapperCtx["checker"]): boolean {
+  return (
+    (part.flags & ts.TypeFlags.Never) !== 0 ||
+    (part.isIntersectionType() &&
+      checker.getPropertiesOfType(part).length === 0 &&
+      checker.typeToString(part) === "never")
+  );
+}
+
 function armHasUnionHome(arm: IrType, siblingCount: number): boolean {
   switch (arm.kind) {
     case "void":
@@ -3444,7 +3491,12 @@ export function describeComponentBlocker(widened: ts.Type, ctx: TypeMapperCtx): 
   if (widened.isUnionType()) {
     const parts = widened.getTypes();
     const UNIT = ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Null;
-    const dataArms = parts.filter((p) => (p.flags & UNIT) === 0);
+    // Uninhabited parts contribute no arm (see isUninhabitedUnionPart), so
+    // counting them here would overstate the sibling count and invent a
+    // "no home in a compiled union" story for a shape the mapper handles.
+    const dataArms = parts.filter(
+      (p) => (p.flags & UNIT) === 0 && !isUninhabitedUnionPart(p, checker),
+    );
     // A union carrying an 'object'/'unknown'-flavored arm rides the
     // checked-dynamic representation WHOLESALE when every sibling is
     // dyn-subsumable (mapTypeInner's collapse) — so when such a union

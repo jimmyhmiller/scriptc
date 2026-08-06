@@ -9618,7 +9618,19 @@ export function lowerBinary(L: Lowerer, expr: ts.BinaryExpression): IrExpr {
       return null;
     }
     if (value.type.kind !== "union") {
-      throw new Error("lowerer bug: union-typed receiver lowered to a non-union");
+      // The checker calls the receiver a union while its VALUE lowered to
+      // ONE concrete thing. The dyn and record spellings are consumed
+      // above; what reaches here is the arm-dropping case — a union that
+      // loses all but one uninhabited-filtered arm maps to that arm
+      // directly (see isUninhabitedUnionPart), so `T & { kind: "a" }`
+      // narrowings arrive with a non-union value type.
+      //
+      // DECLINE rather than assert. Declining is not "some other path
+      // handles it": every remaining spelling walks on and terminates in
+      // the ordinary SC1090 member fence, which names the read and the
+      // type. That is a refusal a user can act on; an ICE here would turn
+      // a supported narrowing into a crashed compile.
+      return null;
     }
     const def = L.unions.get(value.type.unionId);
     if (!def) throw new Error(`lowerer bug: unknown union ${value.type.unionId}`);
