@@ -5555,8 +5555,15 @@ class LlEmitter {
         const src = this.emitExpr(e.source);
         const t = B.tmp();
         if (e.source.type.kind === "f64") {
-          this.declare(`declare ptr @scr_bytes_new(i32, double)`);
-          B.line(`${t} = call ptr @scr_bytes_new(i32 ${kind}, double ${src.name})`);
+          // The ArrayBuffer spelling takes the entry with Node's OTHER
+          // length RangeError ("Invalid array buffer length").
+          if (e.arrayBuffer) {
+            this.declare(`declare ptr @scr_arraybuffer_new(double)`);
+            B.line(`${t} = call ptr @scr_arraybuffer_new(double ${src.name})`);
+          } else {
+            this.declare(`declare ptr @scr_bytes_new(i32, double)`);
+            B.line(`${t} = call ptr @scr_bytes_new(i32 ${kind}, double ${src.name})`);
+          }
           const out = this.own({ name: t, type: e.type });
           this.emitPendingCheck();
           return out;
@@ -6998,10 +7005,13 @@ class LlEmitter {
         return out;
       }
       case "bytes": {
-        // Uint8Array exit: kind-checked, copied out (+1).
-        this.declare(`declare ptr @scr_jsval_exit_bytes(ptr)`);
+        // Bytes exit: class-checked, copied out (+1). ArrayBuffer and its
+        // u8 views share this target type, so `buffer` picks the strict
+        // check the DECLARATION promised (see emit-exprs' twin).
+        const fn = e.buffer ? "scr_jsval_exit_arraybuffer" : "scr_jsval_exit_bytes";
+        this.declare(`declare ptr @${fn}(ptr)`);
         const t = B.tmp();
-        B.line(`${t} = call ptr @scr_jsval_exit_bytes(ptr ${v.name})`);
+        B.line(`${t} = call ptr @${fn}(ptr ${v.name})`);
         const out = this.own({ name: t, type: e.type });
         this.emitPendingCheck();
         return out;

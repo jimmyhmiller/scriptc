@@ -929,7 +929,6 @@ function lowerExprInner(L: Lowerer, expr: ts.Expression): IrExpr {
             Reflect: "reflective property access has no static lowering — read and call members directly",
             Intl: "locale- and ICU-backed behavior lives outside the static runtime (the localeCompare stance: code-unit order, no collation/locale data) — what lowers: the composed new Intl.NumberFormat(\"en-US\").format(x) and x.toLocaleString(\"en-US\") with default options",
             SharedArrayBuffer: "no shared-memory threads exist in a compiled program — Uint8Array is the byte storage",
-            ArrayBuffer: "no free-standing ArrayBuffer value exists — typed arrays own their storage (new Uint8Array(n) allocates; new Uint8Array(new ArrayBuffer(n)) erases the buffer into the view)",
             WeakRef: "deref()-after-collect exposes GC timing — genuinely dynamic; hold a strong reference instead",
             FinalizationRegistry: "finalization callbacks expose GC timing — genuinely dynamic; release resources explicitly instead",
             eval: "runtime code evaluation cannot be compiled ahead of time",
@@ -1353,7 +1352,11 @@ function lowerExprInner(L: Lowerer, expr: ts.Expression): IrExpr {
             (declared.kind === "f64" || declared.kind === "bool" || declared.kind === "string" ||
               (declared.kind === "bytes" && declared.elem === "u8"))
           ) {
-            return { kind: "jsExit", value: read, type: declared, loc };
+            // An ArrayBuffer-declared member exits the same bytes value
+            // through its own strict class check (declaresArrayBuffer).
+            return L.declaresArrayBuffer(expr)
+              ? { kind: "jsExit", value: read, type: declared, buffer: true, loc }
+              : { kind: "jsExit", value: read, type: declared, loc };
           }
         }
         return read;
@@ -5987,7 +5990,10 @@ export function lowerObjectLiteral(L: Lowerer, expr: ts.ObjectLiteralExpression)
         (declared.kind === "f64" || declared.kind === "bool" || declared.kind === "string" ||
           (declared.kind === "bytes" && declared.elem === "u8"))
       ) {
-        return { kind: "jsExit", value: read, type: declared, loc };
+        // An ArrayBuffer-declared element keeps its own class check.
+        return L.declaresArrayBuffer(expr)
+          ? { kind: "jsExit", value: read, type: declared, buffer: true, loc }
+          : { kind: "jsExit", value: read, type: declared, loc };
       }
     }
     return read;

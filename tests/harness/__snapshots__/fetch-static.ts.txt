@@ -5,7 +5,7 @@ fetch-static.ts:20:9 - error SC2020: 'Response.arrayBuffer() in a static build' 
      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   21 | }
 
-  hint: use Response.bytes() for the native Uint8Array body; free-standing ArrayBuffer values have no static representation
+  hint: use Response.bytes() for the native Uint8Array body; the ArrayBuffer-returning form has no static lowering
 
 fetch-static.ts:24:9 - error SC2020: 'Response.arrayBuffer() in a static build' is part of the standard library types but has no scriptc lowering yet
 
@@ -14,7 +14,7 @@ fetch-static.ts:24:9 - error SC2020: 'Response.arrayBuffer() in a static build' 
      |         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   25 | }
 
-  hint: use Response.bytes() for the native Uint8Array body; free-standing ArrayBuffer values have no static representation
+  hint: use Response.bytes() for the native Uint8Array body; the ArrayBuffer-returning form has no static lowering
 
 fetch-static.ts:28:23 - error SC2020: 'Response.arrayBuffer in a static build' is part of the standard library types but has no scriptc lowering yet
 

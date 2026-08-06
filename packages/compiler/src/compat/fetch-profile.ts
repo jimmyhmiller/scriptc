@@ -666,7 +666,7 @@ export const NODE24_FETCH_COMPAT_PROFILE = {
         "Response",
         "arrayBuffer",
         "prototype",
-        "free-standing ArrayBuffer values have no static representation; use Response.bytes()",
+        "the ArrayBuffer-returning form has no static lowering; use Response.bytes() for the native Uint8Array body",
       ),
       ...["clone", "blob", "formData"].map((member) =>
         unsupportedEntry(

@@ -4301,8 +4301,12 @@ int scr_jsval_exit_f64(ScrJsval *v, double *out);
 int scr_jsval_exit_bool(ScrJsval *v, bool *out);
 ScrStr *scr_jsval_exit_str(ScrJsval *v);
 /* Uint8Array exit (engine Buffers pass — they ARE Uint8Arrays): a fresh
- * u8 COPY (+1), the boundary's aliasing stance; NULL = thrown. */
+ * u8 COPY (+1), the boundary's aliasing stance; NULL = thrown. Its
+ * ArrayBuffer-DECLARED sibling lands the same bytes<u8> value from an
+ * engine ArrayBuffer — one bytes kind, two declared spellings, each with
+ * its own strict class check. */
 ScrBytes *scr_jsval_exit_bytes(ScrJsval *v);
+ScrBytes *scr_jsval_exit_arraybuffer(ScrJsval *v);
 /* `any[]`-declared slot exit (the jsval-element-array spelling):
  * Array.isArray-gated, elements BY REFERENCE into a native array of
  * engine cells (identity crosses, the spine is a snapshot copy). +1;
@@ -4500,6 +4504,11 @@ ScrJsval *scr_jsval_from_bytes(const ScrBytes *b);
  * THROWS Node's "Invalid typed array length" RangeError catchably and
  * returns NULL with the exception pending). */
 ScrBytes *scr_bytes_new(ScrBytesElem elem, double n); /* +1 */
+
+/* `new ArrayBuffer(n)`: the same zero-filled u8 storage (a buffer and the
+ * views over it are ONE object here) with Node's OTHER length RangeError
+ * — "Invalid array buffer length", which names no value. */
+ScrBytes *scr_arraybuffer_new(double n); /* +1 */
 
 /* `new Uint8Array(src)` / Buffer.from(u8): a same-elem-kind copy (the
  * compiler fences cross-kind construction). Borrows src. Never throws. */

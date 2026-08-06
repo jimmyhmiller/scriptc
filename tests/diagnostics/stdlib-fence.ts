@@ -23,8 +23,9 @@ const fmt = new Intl.NumberFormat();
 const d = new Date();
 const wm = new WeakMap();
 const px = new Proxy({ a: 1 }, {});
-const buf = new ArrayBuffer(8);
 const st = new Set(new Set([1, 2])); // array seeds lower; Set/iterable seeds stay fenced
+// (new ArrayBuffer(n) now LOWERS — a buffer and its u8 views share one
+// representation; the resizable form stays fenced, in es2025-fences.)
 // (new Error / TypeError / RangeError / SyntaxError now LOWER — the error
 // battery lives in the corpus; what stays fenced is the rest of the family
 // and the unlowered members of lowered error objects.)

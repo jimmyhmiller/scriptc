@@ -99,6 +99,27 @@ import {
 
   export function jsvalIn(L: Lowerer, e: IrExpr, node: ts.Node): IrExpr {
     if (e.type.kind === "jsval") return e;
+    // An ArrayBuffer VALUE crossing INTO the island — the INGRESS twin of
+    // coerceInto's bytes→dyn refusal, which this path never reaches (the
+    // island marshal is its own conversion, not a coercion to an expected
+    // type). An ArrayBuffer and its u8 views are ONE runtime object here,
+    // and the marshal below (scr_jsval_from_bytes) has exactly one u8
+    // answer: an engine Uint8Array. Inside the island that is observably
+    // the WRONG object — `x instanceof ArrayBuffer` answers false where
+    // Node says true, and String(x) renders "0,0,0,0" where Node gives
+    // "[object ArrayBuffer]". Telling the two apart needs a runtime brand
+    // this representation has no room for, so the crossing is REFUSED
+    // rather than answered wrongly.
+    if (e.type.kind === "bytes" && ts.isExpression(node) && L.isStdlibArrayBufferType(L.typeOf(node))) {
+      L.noLowering(
+        "an ArrayBuffer value crossing into dynamically-executed code",
+        node,
+        "an ArrayBuffer and the views over it are one runtime object here, so it can only " +
+          "marshal into the island as a Uint8Array (`x instanceof ArrayBuffer` would answer " +
+          "false there and String(x) would render the bytes) — take a view " +
+          "(new Uint8Array(buf)) and pass that, or keep the buffer on the static side",
+      );
+    }
     // Bare unit literals (`undefined` / `null` in an 'any' slot): the
     // engine's own units — unit-typed expressions are literals (units have
     // no other producers), so dropping the operand loses nothing.
@@ -990,7 +1011,7 @@ export function lowerStaticResponseCall(L: Lowerer, call: ts.CallExpression): Ir
     L.noLowering(
       "Response.arrayBuffer() in a static build",
       call,
-      "use Response.bytes() for the native Uint8Array body; free-standing ArrayBuffer values have no static representation",
+      "use Response.bytes() for the native Uint8Array body; the ArrayBuffer-returning form has no static lowering",
       sym,
     );
   }

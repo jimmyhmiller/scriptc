@@ -2778,9 +2778,6 @@ export class Lowerer {
         'new Intl.NumberFormat("en-US").format(x) and x.toLocaleString("en-US") with default options; ' +
         "the rest is ICU locale data the binary does not carry";
       const typeHints: Record<string, string | undefined> = {
-        ArrayBuffer:
-          "no free-standing ArrayBuffer value exists — typed arrays own their storage " +
-          "(new Uint8Array(n) allocates; new Uint8Array(new ArrayBuffer(n)) erases the buffer into the view)",
         SharedArrayBuffer:
           "no shared-memory threads exist in a compiled program — Uint8Array is the byte storage",
         NumberFormat: intlHint,
@@ -5817,7 +5814,39 @@ export class Lowerer {
    * lowering goes through here (via lowerExprExpecting) or calls this
    * directly when the expression was already lowered. */
   coerceInto(node: ts.Node, expr: IrExpr, expected: IrType): IrExpr {
+    // An ArrayBuffer VALUE crossing into the checked-dynamic world
+    // ('any'/'unknown'): the buffer and its u8 views are ONE runtime
+    // object, so the dyn value that arrives is INDISTINGUISHABLE from a
+    // Uint8Array — String(x) would render "0,0" where Node gives
+    // "[object ArrayBuffer]", and `x instanceof Uint8Array` would answer
+    // true where Node says false. Telling them apart needs a runtime brand
+    // this one-object representation has no room for, so the crossing is
+    // REFUSED rather than answered wrongly. (Every direct observation of a
+    // buffer — console.log, String, instanceof — already fences on the
+    // static type; this is the same fence for the values that reach those
+    // observations laundered through a dynamic slot.)
+    if (
+      (expected.kind === "dyn" || expected.kind === "jsval") &&
+      expr.type.kind === "bytes" && ts.isExpression(node) &&
+      this.isStdlibArrayBufferType(this.typeOf(node))
+    ) {
+      this.noLowering(
+        "an ArrayBuffer value flowing into an 'any'/'unknown' slot",
+        node,
+        "an ArrayBuffer and the views over it are one runtime object here, so a dynamic value " +
+          "cannot tell them apart (String(x) and `x instanceof Uint8Array` would answer as if it " +
+          "were a Uint8Array) — keep the value's static ArrayBuffer type, or take a view " +
+          "(new Uint8Array(buf)) and pass that",
+      );
+    }
     let e = this.coerceToExpected(expr, expected);
+    // A bytes island exit landing in an ArrayBuffer-DECLARED slot: the
+    // exit's own type cannot say so (a buffer and its u8 views are one
+    // bytes<u8> value), so the brand rides the node here — see
+    // declaresArrayBuffer.
+    if (e !== expr && e.kind === "jsExit" && e.type.kind === "bytes" && this.declaresArrayBuffer(node)) {
+      e = { ...e, buffer: true };
+    }
     // An 'any' value PROVABLY null/undefined (the unit literal itself, or
     // a read of a binding nothing ever assigns a non-unit value) flowing
     // implicitly into a primitive slot: the validated exit refuses units
@@ -7437,6 +7466,39 @@ export class Lowerer {
 
   isStdlibGlobal(expr: ts.Expression, name: string): boolean {
     return isStdlibGlobal(this, expr, name);
+  }
+
+  /** The lib's `ArrayBuffer` (provenance, not the name — a user's own
+   * `interface ArrayBuffer` is an ordinary record). An ArrayBuffer and the
+   * u8 views over it are ONE IR type here, so this checker-level question
+   * is the only thing that separates them; `arrayBufferArmed` is its union
+   * form, the "might be a buffer, might be a view" answer that nothing at
+   * runtime can settle. */
+  isStdlibArrayBufferType(t: ts.Type): boolean {
+    const sym = t.getSymbol();
+    return sym !== undefined && sym.name === "ArrayBuffer" && this.isStdlibSymbol(sym);
+  }
+
+  arrayBufferArmed(t: ts.Type): boolean {
+    return t.isUnionType() && t.getTypes().some((arm) => this.isStdlibArrayBufferType(arm));
+  }
+
+  /** True when the value landing at `node` is DECLARED the lib's
+   * ArrayBuffer — the one bit a bytes<u8> island exit cannot read off its
+   * own IR type, since a buffer and the u8 views over it are the SAME
+   * bytes value. The node's own type answers whenever the surface declares
+   * something (`await r.arrayBuffer()`, a package function typed `():
+   * ArrayBuffer`); an 'any'/'unknown' surface makes no claim, so the SLOT
+   * it lands in answers instead (`const b: ArrayBuffer = pkg.raw()`).
+   * Everything else — including every Uint8Array/Buffer spelling — is
+   * false, so those exits keep demanding a Uint8Array. */
+  declaresArrayBuffer(node: ts.Node): boolean {
+    if (!ts.isExpression(node)) return false;
+    const t = this.typeOf(node);
+    if (this.isStdlibArrayBufferType(t)) return true;
+    if ((t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) === 0) return false;
+    const ctx = this.checker.getContextualType(node);
+    return ctx !== undefined && this.isStdlibArrayBufferType(ctx);
   }
 
   stdlibGlobalMember(access: ts.PropertyAccessExpression, name: string): string | null {

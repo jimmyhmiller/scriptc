@@ -43,12 +43,21 @@ static ScrBytes *scr_bytes_alloc(ScrBytesElem elem, size_t len) {
   return b;
 }
 
-ScrBytes *scr_bytes_new(ScrBytesElem elem, double n) {
+/* The shared ToIndex length gate behind both constructor spellings. The
+ * two differ ONLY in the RangeError they raise: a typed array names the
+ * offending length ("Invalid typed array length: -1"), an ArrayBuffer
+ * does not ("Invalid array buffer length") — Node's own wordings, which
+ * a program printing error.message can read back byte for byte. */
+static ScrBytes *scr_bytes_new_sized(ScrBytesElem elem, double n, int array_buffer) {
   /* ToIndex: NaN → 0, truncate toward zero; a negative or > 2^53-1 result
-   * throws Node's RangeError ("Invalid typed array length: -1"). A
-   * fractional 3.5 is length 3 — ToIndex never compares back. */
+   * throws. A fractional 3.5 is length 3 — ToIndex never compares back. */
   double t = (n != n) ? 0 : trunc(n);
   if (!(t >= 0) || t > 9007199254740991.0 || t > (double)(SIZE_MAX / 8)) {
+    if (array_buffer) {
+      static const char ab_msg[] = "Invalid array buffer length";
+      scr_throw_error_msg(SCR_ERR_RANGE, ab_msg, sizeof ab_msg - 1);
+      return NULL;
+    }
     char num[32];
     size_t numlen = scr_f64_to_str(t, num);
     char msg[80];
@@ -58,6 +67,14 @@ ScrBytes *scr_bytes_new(ScrBytesElem elem, double n) {
     return NULL;
   }
   return scr_bytes_alloc(elem, (size_t)t);
+}
+
+ScrBytes *scr_bytes_new(ScrBytesElem elem, double n) {
+  return scr_bytes_new_sized(elem, n, 0);
+}
+
+ScrBytes *scr_arraybuffer_new(double n) {
+  return scr_bytes_new_sized(SCR_BYTES_U8, n, 1);
 }
 
 ScrBytes *scr_bytes_copy(const ScrBytes *src) {

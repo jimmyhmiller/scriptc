@@ -1444,10 +1444,19 @@ export function emitExpr(E: CEmitter, e: IrExpr): Temp {
         // after the temp joins its frame.
         if (e.type.kind !== "bytes") throw new Error("emitter bug: bytesNew of non-bytes type");
         const kind = bytesElemKindC(e.type.elem);
-        if (!e.source) return E.newTemp(e.type, `scr_bytes_new(${kind}, 0)`);
+        if (!e.source) {
+          // Zero length: no gate to fail, so the spelling cannot be
+          // observed — both go through the one entry.
+          return E.newTemp(e.type, `scr_bytes_new(${kind}, 0)`);
+        }
         const src = E.emitExpr(e.source);
         if (e.source.type.kind === "f64") {
-          const t = E.newTemp(e.type, `scr_bytes_new(${kind}, ${src.name})`);
+          // The ArrayBuffer spelling takes the entry with Node's OTHER
+          // length RangeError ("Invalid array buffer length").
+          const t = E.newTemp(
+            e.type,
+            e.arrayBuffer ? `scr_arraybuffer_new(${src.name})` : `scr_bytes_new(${kind}, ${src.name})`,
+          );
           E.emitPendingCheck();
           return t;
         }
@@ -7151,10 +7160,16 @@ export function emitExpr(E: CEmitter, e: IrExpr): Temp {
           case "string":
             return E.fallibleTemp(e.type, `scr_jsval_exit_str(${v.name})`);
           case "bytes":
-            // Uint8Array exit: kind-checked, copied out (+1) — engine
-            // Buffers pass (they ARE Uint8Arrays). The frontend only
-            // emits u8 targets (canExitIslandToType).
-            return E.fallibleTemp(e.type, `scr_jsval_exit_bytes(${v.name})`);
+            // Bytes exit: class-checked, copied out (+1). The frontend maps
+            // ArrayBuffer and its u8 views to the SAME bytes kind
+            // (canExitIslandToType), so `buffer` — not the type — says
+            // which class the declaration promised: ArrayBuffer-declared
+            // slots take an engine ArrayBuffer, everything else a
+            // Uint8Array (engine Buffers pass — they ARE Uint8Arrays).
+            return E.fallibleTemp(
+              e.type,
+              `${e.buffer ? "scr_jsval_exit_arraybuffer" : "scr_jsval_exit_bytes"}(${v.name})`,
+            );
           default: {
             // `any[]`-declared slot: the engine array exits Array.isArray-
             // gated, elements BY REFERENCE (identity crosses; the spine is

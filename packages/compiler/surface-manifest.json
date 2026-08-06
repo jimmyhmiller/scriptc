@@ -1637,7 +1637,7 @@
       "name": "stream/consumers.arrayBuffer",
       "status": "unsupported",
       "code": "SC2020",
-      "note": "no free-standing ArrayBuffer value exists here (typed arrays own their storage) — buffer(stream) collects the same bytes as a Buffer"
+      "note": "the ArrayBuffer-returning collector has no lowering here — buffer(stream) collects the same bytes as a Buffer"
     },
     {
       "id": "node-builtin.stream.consumers.blob",
@@ -2990,7 +2990,7 @@
       "name": "Response.arrayBuffer",
       "status": "dynamic-only",
       "code": "SC2020",
-      "note": "Node 24.15.0 / Undici 7.24.4; free-standing ArrayBuffer values have no static representation; use Response.bytes()"
+      "note": "Node 24.15.0 / Undici 7.24.4; the ArrayBuffer-returning form has no static lowering; use Response.bytes() for the native Uint8Array body"
     },
     {
       "id": "stdlib.response.blob",

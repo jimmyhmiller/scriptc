@@ -2722,6 +2722,24 @@ export function lowerFfiCall(L: Lowerer, expr: ts.CallExpression): IrExpr | null
     };
   }
 
+/** True when the `transfer` member of a structuredClone options argument
+ * can hold the lib's ArrayBuffer — the ONE transferable a compiled program
+ * can now build. Shallow on purpose: the element type is asked directly,
+ * never through its own type arguments, so `Uint8Array<ArrayBuffer>[]` (a
+ * list of views, which Node does refuse) stays out. */
+function transferListAdmitsArrayBuffer(L: Lowerer, optNode: ts.Expression): boolean {
+  const sym = L.checker.getPropertyOfType(L.typeOf(optNode), "transfer");
+  if (!sym) return false;
+  const listT = L.checker.getTypeOfSymbolAtLocation(sym, optNode);
+  const lists = listT.isUnionType() ? listT.getTypes() : [listT];
+  return lists.some((l) => {
+    if (!L.checker.isArrayType(l) && !L.checker.isTupleType(l)) return false;
+    return L.checker.getTypeArguments(l as ts.TypeReference).some(
+      (a) => L.isStdlibArrayBufferType(a) || L.arrayBufferArmed(a),
+    );
+  });
+}
+
 export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
     const loc = locOf(expr);
 
@@ -3080,6 +3098,24 @@ export function lowerCall(L: Lowerer, expr: ts.CallExpression): IrExpr {
       {
         let optNode = expr.arguments[1];
         while (optNode && ts.isParenthesizedExpression(optNode)) optNode = optNode.expression;
+        // "Nothing static is transferable" stopped being true the moment
+        // an ArrayBuffer became a compilable VALUE: Node transfers a
+        // buffer and DETACHES the source, where the DataCloneError below
+        // would throw. Detaching needs a buffer object distinct from its
+        // storage — the same thing the resizable form needs and this
+        // representation has no room for — so a transfer list whose TYPE
+        // admits a buffer is refused instead of being answered with the
+        // wrong throw. The check is on the type, not the literal, because
+        // the list and the options bag can both be bound to a name.
+        if (optNode && transferListAdmitsArrayBuffer(L, optNode)) {
+          L.noLowering(
+            "structuredClone with an ArrayBuffer in the transfer list",
+            optNode,
+            "transferring detaches the source buffer, which needs a buffer object distinct " +
+              "from its storage — no such object exists here (a buffer and its views are one " +
+              "runtime object): clone without the transfer list",
+          );
+        }
         if (optNode && ts.isObjectLiteralExpression(optNode)) {
           const tr = optNode.properties.find(
             (p): p is ts.PropertyAssignment =>

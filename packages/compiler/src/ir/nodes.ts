@@ -4179,8 +4179,13 @@ export type IrExpr =
    *   throws.
    * - array of f64 — a per-element-coerced copy (ToUint8/ToUint32/float).
    *   Never throws.
-   * The source is BORROWED; the result is owned (+1). */
-  | { kind: "bytesNew"; source: IrExpr | null; type: IrType; loc: SrcLoc }
+   * The source is BORROWED; the result is owned (+1).
+   * `arrayBuffer` marks the `new ArrayBuffer(n)` SPELLING (u8 only — a
+   * buffer and its views are one bytes value). Nothing about the storage
+   * changes; only the length RangeError's text does, because Node's is
+   * "Invalid array buffer length" there and "Invalid typed array length:
+   * n" for a typed array. */
+  | { kind: "bytesNew"; source: IrExpr | null; type: IrType; loc: SrcLoc; arrayBuffer?: true }
   /** Typed-array/Buffer method or property on a bytes receiver — see
    * IrBytesIntrinsicMethod for the surface and conventions. Methods in
    * MAY_THROW_BYTES_METHODS raise catchable RangeErrors (may-throw
@@ -4860,8 +4865,16 @@ export type IrExpr =
    * existing dynCheck walker for the target (width-tolerant records,
    * path-annotated failures — identical semantics to `dyn as T`). MAY
    * THROW a catchable TypeError-shaped string. The operand is borrowed;
-   * the result is owned (+1) for refcounted targets. */
-  | { kind: "jsExit"; value: IrExpr; type: IrType; loc: SrcLoc }
+   * the result is owned (+1) for refcounted targets.
+   *
+   * `buffer` disambiguates the ONE target type two declared spellings
+   * share: an ArrayBuffer and the u8 views over it are the same bytes<u8>
+   * value, so `type` alone cannot say which class the engine must hand
+   * over. Set only where the DECLARED type is the lib's ArrayBuffer (the
+   * `await r.arrayBuffer()` landing); absent means the Uint8Array/Buffer
+   * spelling, and each keeps its own strict class check — a slot declared
+   * one way must not silently accept the other. */
+  | { kind: "jsExit"; value: IrExpr; type: IrType; buffer?: true; loc: SrcLoc }
   /** Island → static PROMISE bridge (--dynamic builds only): `value` is a
    * jsval whose declared type is Promise<T> (a package call's promise —
    * it lives in the engine); the result is a fresh pending static promise
@@ -5524,8 +5537,12 @@ export function canExitIslandToType(
   getUnion: (unionId: string) => IrUnionDef | undefined,
 ): boolean {
   if (canCrossIslandBoundary(t, getRecord, getUnion)) return true;
-  // Uint8Array exits with a validated kind check + copy (engine Buffers
-  // pass — they ARE Uint8Arrays); other element widths stay out.
+  // Uint8Array exits with a validated class check + copy (engine Buffers
+  // pass — they ARE Uint8Arrays). An ArrayBuffer maps to this same
+  // bytes<u8> type, so Response.arrayBuffer() lands in a bytes slot too —
+  // it exits through the jsExit `buffer` spelling, which demands the
+  // engine ArrayBuffer the declaration promised. Other element widths stay
+  // out.
   if (t.kind === "bytes" && t.elem === "u8") return true;
   // `any[]`-declared slots (the jsval-element-array spelling): the engine
   // array exits Array.isArray-gated, elements BY REFERENCE (identity

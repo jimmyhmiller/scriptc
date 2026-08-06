@@ -1,58 +1,76 @@
-dataview.ts:9:7 - error SC2020: 'ArrayBuffer' is part of the standard library types but has no scriptc lowering yet
+dataview.ts:12:17 - error SC1090: '.buffer' outside new DataView(x.buffer, ...) / Buffer.from(x.buffer, ...) (no free-standing ArrayBuffer value exists; subarray() answers an aliasing view directly) is not supported yet
 
-   8 | // '.buffer' only compiles inside new DataView(x.buffer, ...).
-   9 | const escaped = buf.buffer;
-     |       ^~~~~~~
-  10 | 
-
-  hint: no free-standing ArrayBuffer value exists — typed arrays own their storage (new Uint8Array(n) allocates; new Uint8Array(new ArrayBuffer(n)) erases the buffer into the view)
-
-dataview.ts:9:17 - error SC1090: '.buffer' outside new DataView(x.buffer, ...) / Buffer.from(x.buffer, ...) (no free-standing ArrayBuffer value exists; subarray() answers an aliasing view directly) is not supported yet
-
-   8 | // '.buffer' only compiles inside new DataView(x.buffer, ...).
-   9 | const escaped = buf.buffer;
+  11 | // '.buffer' only compiles inside new DataView(x.buffer, ...).
+  12 | const escaped = buf.buffer;
      |                 ^~~~~~~~~~
-  10 | 
+  13 | 
 
-dataview.ts:12:7 - error SC2001: values of type 'bigint' cannot be compiled yet (supported: number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
+dataview.ts:15:7 - error SC2001: values of type 'bigint' cannot be compiled yet (supported: number, string, boolean, arrays, Maps, Sets, RegExp, functions, classes, records, unions of those, and 'unknown')
 
-  11 | // bigint values have no representation — only Number(view.getBigUint64(...)).
-  12 | const big = view.getBigUint64(0);
+  14 | // bigint values have no representation — only Number(view.getBigUint64(...)).
+  15 | const big = view.getBigUint64(0);
      |       ^~~
-  13 | 
+  16 | 
 
-dataview.ts:12:13 - error SC2020: '.getBigUint64 outside Number(...)' is part of the standard library types but has no scriptc lowering yet
+dataview.ts:15:13 - error SC2020: '.getBigUint64 outside Number(...)' is part of the standard library types but has no scriptc lowering yet
 
-  11 | // bigint values have no representation — only Number(view.getBigUint64(...)).
-  12 | const big = view.getBigUint64(0);
+  14 | // bigint values have no representation — only Number(view.getBigUint64(...)).
+  15 | const big = view.getBigUint64(0);
      |             ^~~~~~~~~~~~~~~~~~~~
-  13 | 
+  16 | 
 
   hint: bigint values have no representation — Number(view.getBigUint64(offset, littleEndian?)) is the lowered form
 
-dataview.ts:15:7 - error SC2020: 'ArrayBuffer' is part of the standard library types but has no scriptc lowering yet
+dataview.ts:21:14 - error SC2020: 'new ArrayBuffer with 2 arguments' is part of the standard library types but has no scriptc lowering yet
 
-  14 | // The constructor wants a typed array's own '.buffer'.
-  15 | const ab = new ArrayBuffer(8);
-     |       ^~
-  16 | const direct = new DataView(ab);
+  20 | // its storage in order to grow...
+  21 | const grow = new ArrayBuffer(8, { maxByteLength: 16 });
+     |              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  22 | 
 
-  hint: no free-standing ArrayBuffer value exists — typed arrays own their storage (new Uint8Array(n) allocates; new Uint8Array(new ArrayBuffer(n)) erases the buffer into the view)
+  hint: a maxByteLength options bag makes the buffer resizable, and resizing needs a buffer object distinct from its storage — supported: new ArrayBuffer() or new ArrayBuffer(byteLength)
 
-dataview.ts:15:12 - error SC2020: 'new ArrayBuffer' is part of the standard library types but has no scriptc lowering yet
+dataview.ts:25:30 - error SC2020: 'new Uint32Array over an ArrayBuffer' is part of the standard library types but has no scriptc lowering yet
 
-  14 | // The constructor wants a typed array's own '.buffer'.
-  15 | const ab = new ArrayBuffer(8);
-     |            ^~~~~~~~~~~~~~~~~~
-  16 | const direct = new DataView(ab);
+  24 | // wider element kind.
+  25 | const wide = new Uint32Array(new ArrayBuffer(8) as ArrayBuffer);
+     |                              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  26 | 
 
-  hint: no free-standing ArrayBuffer value exists — typed arrays own their storage: allocate the view directly (new Uint8Array(n)), or erase a fresh buffer into one (new Uint8Array(new ArrayBuffer(n)), new DataView(new ArrayBuffer(n), ...))
+  hint: a Uint32Array view reinterprets the buffer's bytes as a wider element kind, which has no lowering — take a Uint8Array view and convert element by element
 
-dataview.ts:16:29 - error SC2020: 'new DataView over this buffer expression' is part of the standard library types but has no scriptc lowering yet
+dataview.ts:31:26 - error SC2020: 'an ArrayBuffer value flowing into an 'any'/'unknown' slot' is part of the standard library types but has no scriptc lowering yet
 
-  15 | const ab = new ArrayBuffer(8);
-  16 | const direct = new DataView(ab);
-     |                             ^~
-  17 | 
+  30 | // Uint8Array` with false.
+  31 | const dynamic: unknown = new ArrayBuffer(2);
+     |                          ^~~~~~~~~~~~~~~~~~
+  32 | 
 
-  hint: views compile over a typed array's own storage — new DataView(x.buffer, byteOffset?, byteLength?) where x is a Uint8Array/Uint32Array/Float32Array/Buffer value — or a fresh buffer erased into the view: new DataView(new ArrayBuffer(n), ...); free-standing ArrayBuffers have no representation
+  hint: an ArrayBuffer and the views over it are one runtime object here, so a dynamic value cannot tell them apart (String(x) and `x instanceof Uint8Array` would answer as if it were a Uint8Array) — keep the value's static ArrayBuffer type, or take a view (new Uint8Array(buf)) and pass that
+
+dataview.ts:36:25 - error SC2020: 'new Uint8Array over an 'ArrayBuffer'-armed union' is part of the standard library types but has no scriptc lowering yet
+
+  35 | function ambiguousView(src: ArrayBuffer | Uint8Array): Uint8Array {
+  36 |   return new Uint8Array(src);
+     |                         ^~~
+  37 | }
+
+  hint: a buffer and a view over it are one runtime object here, so which arm arrived is not observable — but new Uint8Array(buffer) ALIASES the storage while new Uint8Array(view) copies it: narrow to one arm before constructing the view
+
+dataview.ts:42:54 - error SC2020: 'structuredClone with an ArrayBuffer in the transfer list' is part of the standard library types but has no scriptc lowering yet
+
+  41 | // source, which again needs a buffer object distinct from its storage.
+  42 | const detached = structuredClone(new ArrayBuffer(8), { transfer: [new ArrayBuffer(8)] });
+     |                                                      ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  43 | 
+
+  hint: transferring detaches the source buffer, which needs a buffer object distinct from its storage — no such object exists here (a buffer and its views are one runtime object): clone without the transfer list
+
+dataview.ts:48:11 - error SC2020: 'an ArrayBuffer value crossing into dynamically-executed code' is part of the standard library types but has no scriptc lowering yet
+
+  47 | const sink: any = {};
+  48 | sink.take(new ArrayBuffer(4));
+     |           ^~~~~~~~~~~~~~~~~~
+  49 | 
+
+  hint: an ArrayBuffer and the views over it are one runtime object here, so it can only marshal into the island as a Uint8Array (`x instanceof ArrayBuffer` would answer false there and String(x) would render the bytes) — take a view (new Uint8Array(buf)) and pass that, or keep the buffer on the static side

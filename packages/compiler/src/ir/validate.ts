@@ -2190,6 +2190,11 @@ function validateFunction(
           err(`bytesNew of non-bytes type ${e.type.kind}`, e.loc);
           break;
         }
+        // The ArrayBuffer spelling is u8-only: a buffer and the views over
+        // it are ONE bytes value, and only the u8 kind is that value.
+        if (e.arrayBuffer && e.type.elem !== "u8") {
+          err(`bytesNew arrayBuffer spelling with elem ${e.type.elem}`, e.loc);
+        }
         if (e.source) {
           checkExpr(e.source);
           const sk = e.source.type;
